@@ -1,0 +1,793 @@
+/* Branch Board v2: the standalone shell. Draws the board, takes replies in,
+   stores boards on the device. All board logic lives in core.js (BB). */
+{
+const W = 300, GX = 90, GY = 26, O = { W, GX, GY }, COLORS = ['y', 'p', 'g', 'b'], MAXQ = 20;
+const MERMAID = 'https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js';
+const PDFJS = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js';
+const PDFW = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js';
+const EXAMPLES = ['How might I design a class that students look forward to?', 'What are unexplored directions for a notes app?', 'Why do some ideas spread while others fade?'];
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const trim = BB.trimS, L = BB.LABEL;
+const LS = { get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch (e) { return null; } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} } };
+const vp = $('#vp'), world = $('#world'), edges = $('#edges'), nodesEl = $('#nodes'), ta = $('#ta');
+const lex = s => window.marked ? marked.lexer(s) : undefined;
+const lexer = window.marked ? lex : null;
+
+let board, boards = [], sel = null, linkFrom = null, comp = null, undo = null, pasteFor = null, editId = null, promptId = null;
+const H = {}, els = new Map(), urls = new Map(), longs = new Set(), opened = new Set();
+const prefs = Object.assign({ apps: BB.DEFAULT_APPS, app: '', level: 'auto', effort: 'auto' }, LS.get('bb2:prefs') || {});
+if (!Array.isArray(prefs.apps) || !prefs.apps.length) prefs.apps = BB.DEFAULT_APPS;
+const savePrefs = () => LS.set('bb2:prefs', prefs);
+const bump = n => { n._v = (n._v || 0) + 1; };
+const hh = id => H[id] || 140;
+const size = b => !b ? '' : b < 1024 ? b + ' B' : b < 1048576 ? (b / 1024).toFixed(0) + ' KB' : (b / 1048576).toFixed(1) + ' MB';
+const typeName = m => !m ? 'File' : m.split('/').pop().replace(/^x-/, '').replace(/[.+-]/g, ' ').toUpperCase().slice(0, 24);
+
+/* ---------- storage (implements the core's Storage interface) ---------- */
+const Store = {
+  db: null, mem: { boards: new Map(), assets: new Map() },
+  async open() {
+    try {
+      this.db = await new Promise((res, rej) => {
+        const r = indexedDB.open('branchboard2', 1);
+        r.onupgradeneeded = () => { const d = r.result; d.createObjectStore('boards', { keyPath: 'id' }); d.createObjectStore('assets', { keyPath: 'id' }); };
+        r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+      });
+    } catch (e) { this.db = null; }
+    return !!this.db;
+  },
+  tx(name, mode, fn) {
+    return new Promise((res, rej) => { const t = this.db.transaction(name, mode), r = fn(t.objectStore(name)); t.oncomplete = () => res(r && r.result); t.onerror = () => rej(t.error); t.onabort = () => rej(t.error); });
+  },
+  async list() { const all = this.db ? await this.tx('boards', 'readonly', s => s.getAll()) : [...this.mem.boards.values()]; return all.map(b => ({ id: b.id, title: b.title, updated: b.updated })).sort((a, c) => c.updated - a.updated); },
+  async get(id) { return this.db ? this.tx('boards', 'readonly', s => s.get(id)) : this.mem.boards.get(id); },
+  async put(b) { if (this.db) await this.tx('boards', 'readwrite', s => s.put(b)); else this.mem.boards.set(b.id, b); },
+  async del(id) { if (this.db) await this.tx('boards', 'readwrite', s => s.delete(id)); else this.mem.boards.delete(id); },
+  async putAsset(a) { if (this.db) await this.tx('assets', 'readwrite', s => s.put(a)); else this.mem.assets.set(a.id, a); },
+  async getAsset(id) { return this.db ? this.tx('assets', 'readonly', s => s.get(id)) : this.mem.assets.get(id); },
+  async delAssets(ids) { for (const id of ids) { if (this.db) await this.tx('assets', 'readwrite', s => s.delete(id)); else this.mem.assets.delete(id); } }
+};
+const serial = b => JSON.parse(JSON.stringify({ id: b.id, title: b.title, nodes: b.nodes, links: b.links, assets: b.assets, view: b.view, updated: b.updated }, (k, v) => k === '_v' ? undefined : v));
+let saveT = 0, chain = Promise.resolve();
+function setSaved(t) { $('#saved').textContent = t; $('#saved2').textContent = t; }
+function saveSoon() { board.updated = Date.now(); clearTimeout(saveT); setSaved('Saving…'); saveT = setTimeout(saveNow, 600); }
+function saveNow() {
+  clearTimeout(saveT); saveT = 0; if (!board.updated) return;
+  const snap = serial(board); LS.set('bb2:last', board.id);
+  const i = boards.findIndex(x => x.id === snap.id), e = { id: snap.id, title: snap.title, updated: snap.updated };
+  if (i >= 0) boards[i] = e; else boards.unshift(e); boards.sort((a, c) => c.updated - a.updated);
+  chain = chain.then(() => Store.put(snap)).then(() => setSaved(Store.db ? 'Saved on this device' : 'Not saved: storage is off in this view')).catch(() => setSaved('Could not save'));
+  if (Drive.on()) driveSoon();
+}
+async function getAsset(id) {
+  let r = await Store.getAsset(id);
+  const m = board && board.assets[id];
+  if (!r && m && m.drive && Drive.token) { try { r = { ...m, blob: await Drive.blob(m.drive) }; await Store.putAsset(r); } catch (e) { r = null; } }
+  return r;
+}
+async function assetUrl(id) {
+  if (!id) return null; if (urls.has(id)) return urls.get(id);
+  const r = await getAsset(id); if (!r || !r.blob) return null;
+  const u = URL.createObjectURL(r.blob); urls.set(id, u); return u;
+}
+
+/* ---------- markdown, maths, code ---------- */
+function tex(t, disp) { try { return window.katex ? katex.renderToString(t, { displayMode: disp, output: 'mathml', throwOnError: false }) : esc(t); } catch (e) { return esc(t); } }
+const MATH = /(```[\s\S]*?```|`[^`\n]+`)|\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\]|\\\(([\s\S]+?)\\\)|(?<![\\$\w])\$(?![\s$])([^$\n]+?)(?<![\s\\])\$(?![\w$])/g;
+function md(src) {
+  const maths = [];
+  const s = String(src || '').replace(MATH, (m, code, d1, d2, i1, i2) => { if (code) return code; const t = d1 ?? d2 ?? i1 ?? i2; maths.push({ t, d: d1 != null || d2 != null }); return '@@M' + (maths.length - 1) + '@@'; });
+  let html = window.marked ? marked.parse(s, { gfm: true }) : '<p>' + esc(s).replace(/\n/g, '<br>') + '</p>';
+  html = window.DOMPurify ? DOMPurify.sanitize(html) : '<p>' + esc(s) + '</p>';
+  return html.replace(/@@M(\d+)@@/g, (m, i) => maths[+i] ? tex(maths[+i].t, maths[+i].d) : m);
+}
+const pretty = (c, l) => { if (l === 'json') { try { return JSON.stringify(JSON.parse(c), null, 2).slice(0, 8000); } catch (e) {} } return String(c).slice(0, 8000); };
+const langCls = l => l ? ` class="language-${esc(String(l).replace(/[^\w+-]/g, ''))}"` : '';
+const loaded = {};
+function loadScript(src) { return loaded[src] || (loaded[src] = new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => { delete loaded[src]; rej(); }; document.head.appendChild(s); })); }
+
+/* ---------- cards ---------- */
+function fileLine(n) { const a = board.assets[n.asset] || {}; return `<div class="file"><div><b>${esc(a.name || n.title || 'File')}</b><span>${esc(typeName(a.mime))}${a.size ? ' · ' + size(a.size) : ''}</span></div>${n.asset ? '<button class="mini" data-act="save">Save</button>' : ''}</div>`; }
+function body(n) {
+  const c = n.content || '';
+  switch (n.kind) {
+    case 'text': return md(c);
+    case 'table': return `<div class="tbl">${md(c)}</div>`;
+    case 'code': return `<pre><code${langCls(n.lang)}>${esc(c)}</code></pre><button class="mini" data-act="copy-code">Copy code</button>`;
+    case 'data': return `<pre><code${langCls(n.lang)}>${esc(pretty(c, n.lang))}</code></pre>`;
+    case 'math': return `<div class="eq">${tex(c, true)}</div>`;
+    case 'diagram': return n.lang === 'mermaid' ? '<div class="mmd">Drawing the diagram…</div>' : `<pre><code>${esc(c)}</code></pre><p class="note">A drawn preview for ${esc(n.lang || 'this kind of')} diagram comes in a later version.</p>`;
+    case 'app': return `<pre><code${langCls(n.lang || 'html')}>${esc(c.split('\n').slice(0, 30).join('\n'))}</code></pre>${/html/i.test(n.lang || 'html') ? '<button class="mini" data-act="preview">Run preview</button>' : ''}`;
+    case 'image': return `<img class="media" alt="${esc(n.title || 'Image')}" data-img>`;
+    case 'audio': return `<audio controls preload="metadata" data-media></audio>${fileLine(n)}`;
+    case 'video': return `<video class="media" controls playsinline preload="metadata" data-media></video>${fileLine(n)}`;
+    case 'pdf': return `<canvas class="media" data-pdf hidden></canvas>${fileLine(n)}`;
+    default: return fileLine(n);
+  }
+}
+function build(n) {
+  const el = document.createElement('div'); el.dataset.id = n.id; el._v = n._v;
+  if (n.t === 't') {
+    el.innerHTML = `<div class="tcard"><div class="tlabel">My thought</div><div class="ttext">${esc(n.text)}</div><div class="acts"><button class="ask" data-act="ask">Ask</button><button data-act="link">Link</button><button data-act="edit">Edit</button><button class="rm" data-act="del">Remove</button></div></div>`;
+    return el;
+  }
+  if (n.t === 'q') {
+    const s = n.sent || {}, lab = BB.sentLabel(s);
+    const meta = [lab ? `<span class="tier">${esc(lab)}</span>` : '', s.chat ? `<span class="tier">chat: ${esc(s.chat)}</span>` : '', n.mode === 'followup' ? '<span class="tier">follow-up only</span>' : ''].join('');
+    const wait = n.status === 'waiting' ? `<div class="wait">Waiting for the reply${s.app ? ' from ' + esc(s.app) : ''}</div><div class="qbtns"><button class="primary sm" data-act="copy-prompt">Copy prompt</button><button class="ghost sm" data-act="paste">Paste reply</button><button class="ghost sm" data-act="view-prompt">View</button></div>` : '';
+    el.innerHTML = `<div class="qcard"><div class="qtext">${esc(n.text)}</div>${n.quote ? `<blockquote class="quote">${esc(trim(n.quote, 280))}</blockquote>` : ''}${meta ? `<div class="meta">${meta}</div>` : ''}${wait}<div class="acts">${n.status !== 'waiting' ? '<button data-act="paste">Paste more</button><button data-act="view-prompt">Prompt</button>' : ''}<button data-act="link">Link</button><button data-act="edit">Edit</button><button class="rm" data-act="del">Remove</button></div></div>`;
+    return el;
+  }
+  const rich = n.kind !== 'text', r = ((parseInt(n.id, 36) % 7) - 3) * 0.3;
+  const kindTag = rich ? `<span class="kind">${esc(L[n.kind] + (n.lang && !['svg', 'latex'].includes(n.lang) ? ' · ' + n.lang : ''))}</span>` : '';
+  const chips = (n.next || []).map((q, i) => `<button class="chip" data-act="chip" data-i="${i}">${esc(q)}</button>`).join('');
+  el.innerHTML = `<div class="paper${rich ? ' rich' : ''}" style="--c:var(--${rich ? 'card' : COLORS[n.c || 0]});--r:${rich ? 0 : r.toFixed(2)}deg"><div class="chead"><h3>${esc(n.title || L[n.kind])}</h3>${kindTag}</div><div class="cbody">${body(n)}</div><button class="more" data-act="expand" aria-label="Show more or less"></button>${chips ? `<div class="chips">${chips}</div>` : ''}<div class="acts"><button class="ask" data-act="ask">Ask</button><button data-act="link">Link</button><button data-act="edit">Edit</button><button class="rm" data-act="del">Remove</button></div></div>`;
+  return el;
+}
+function checkLong(el) {
+  const b = el.querySelector('.cbody'), id = el.dataset.id; if (!b) return;
+  const long = opened.has(id) || b.scrollHeight > b.clientHeight + 8;
+  if (long) longs.add(id); else longs.delete(id); el.classList.toggle('long', long);
+}
+async function imgUrl(n) {
+  if (n.asset) return assetUrl(n.asset);
+  if (!n.content) return null;
+  const k = 'svg:' + n.id + ':' + (n._v || 0); if (urls.has(k)) return urls.get(k);
+  const u = URL.createObjectURL(new Blob([n.content], { type: 'image/svg+xml' })); urls.set(k, u); return u;
+}
+async function hydrate(el, n) {
+  if (window.hljs) el.querySelectorAll('pre code[class*="language-"]').forEach(c => { try { hljs.highlightElement(c); } catch (e) {} });
+  el.querySelectorAll('.cbody a[href]').forEach(a => { a.target = '_blank'; a.rel = 'noopener noreferrer'; });
+  const img = el.querySelector('[data-img]');
+  if (img) {
+    img.onload = () => checkLong(el);
+    img.onerror = () => { img.outerHTML = `<p class="note">This image type can't be shown here.</p>${fileLine(n)}`; checkLong(el); };
+    const u = await imgUrl(n); if (u) img.src = u; else img.onerror();
+  }
+  const m = el.querySelector('[data-media]'); if (m) { m.onloadedmetadata = () => checkLong(el); const u = await assetUrl(n.asset); if (u) m.src = u; }
+  const pc = el.querySelector('[data-pdf]'); if (pc) renderPdf(pc, n, el);
+  const mm = el.querySelector('.mmd'); if (mm) renderMermaid(mm, n, el);
+  checkLong(el);
+}
+let mermaidReady = false;
+async function renderMermaid(box, n, el) {
+  try {
+    await loadScript(MERMAID);
+    if (!mermaidReady) { mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'default' }); mermaidReady = true; }
+    const { svg } = await mermaid.render('mm' + n.id + 'v' + (n._v || 0), n.content);
+    box.innerHTML = svg;
+  } catch (e) { box.innerHTML = `<pre><code>${esc(n.content)}</code></pre><p class="note">This diagram couldn't be drawn, so its code is shown instead.</p>`; }
+  checkLong(el);
+}
+const pdfCache = new Map();
+async function renderPdf(canvas, n, el) {
+  try {
+    let url = pdfCache.get(n.asset);
+    if (!url) {
+      await loadScript(PDFJS); pdfjsLib.GlobalWorkerOptions.workerSrc = PDFW;
+      const r = await getAsset(n.asset); if (!r) return;
+      const pdf = await pdfjsLib.getDocument({ data: await r.blob.arrayBuffer() }).promise, page = await pdf.getPage(1);
+      const v0 = page.getViewport({ scale: 1 }), v = page.getViewport({ scale: 560 / v0.width });
+      const c = document.createElement('canvas'); c.width = v.width; c.height = v.height;
+      await page.render({ canvasContext: c.getContext('2d'), viewport: v }).promise; url = c.toDataURL('image/jpeg', 0.85); pdfCache.set(n.asset, url);
+    }
+    const img = new Image(); img.className = 'media'; img.alt = 'First page'; img.onload = () => checkLong(el); img.src = url; canvas.replaceWith(img);
+  } catch (e) { /* the file line stays */ }
+}
+
+/* ---------- render ---------- */
+let ctxIds = new Set();
+const nodeClass = n => ['node', n.t === 'q' ? 'q' : n.t === 't' ? 'thought' : 'card k-' + n.kind, n.t === 'q' && n.status === 'waiting' ? 'waiting' : '', sel === n.id ? 'sel' : '', ctxIds.has(n.id) ? 'ctx' : '', longs.has(n.id) ? 'long' : '', opened.has(n.id) ? 'open' : ''].filter(Boolean).join(' ');
+const ro = new ResizeObserver(es => { let ch = false; for (const e of es) { const id = e.target.dataset.id, h = e.target.offsetHeight; if (H[id] !== h) { H[id] = h; ch = true; } } if (ch) schedEdges(); });
+function render() {
+  ctxIds = comp ? ctxSet(comp.parent) : new Set();
+  const seen = new Set();
+  for (const n of Object.values(board.nodes)) {
+    seen.add(n.id); let el = els.get(n.id);
+    if (!el || el._v !== n._v) { const f = build(n); if (el) { ro.unobserve(el); el.replaceWith(f); } else nodesEl.appendChild(f); el = f; els.set(n.id, el); ro.observe(el); hydrate(el, n); }
+    el.className = nodeClass(n); el.style.left = n.x + 'px'; el.style.top = n.y + 'px';
+  }
+  for (const [id, el] of els) if (!seen.has(id)) { ro.unobserve(el); el.remove(); els.delete(id); }
+  for (const [id, el] of els) H[id] = el.offsetHeight;
+  drawEdges();
+  $('#empty').hidden = seen.size > 0;
+  document.body.classList.toggle('linking', !!linkFrom);
+}
+function drawEdges() {
+  let d = '', l = '';
+  for (const n of Object.values(board.nodes)) {
+    const p = n.p && board.nodes[n.p]; if (!p) continue;
+    const x1 = p.x + W, y1 = p.y + Math.min(hh(p.id) / 2, 60), x2 = n.x, y2 = n.y + Math.min(hh(n.id) / 2, 60), dx = Math.max(40, Math.abs(x2 - x1) / 2);
+    d += `M${x1} ${y1}C${x1 + dx} ${y1} ${x2 - dx} ${y2} ${x2} ${y2}`;
+  }
+  for (const [a, b] of board.links) {
+    const A = board.nodes[a], B = board.nodes[b]; if (!A || !B) continue;
+    const ax = A.x + W / 2, ay = A.y + Math.min(hh(a) / 2, 60), bx = B.x + W / 2, by = B.y + Math.min(hh(b) / 2, 60), len = Math.hypot(bx - ax, by - ay) || 1, bow = Math.min(120, len * 0.18);
+    l += `M${ax} ${ay}Q${(ax + bx) / 2 - (by - ay) / len * bow} ${(ay + by) / 2 + (bx - ax) / len * bow} ${bx} ${by}`;
+  }
+  edges.innerHTML = `<path d="${d}" fill="none" stroke="var(--edge)" stroke-width="2" stroke-linecap="round"/><path d="${l}" fill="none" stroke="var(--acc)" stroke-width="2.2" stroke-dasharray="7 6" stroke-linecap="round"/>`;
+}
+let raf = 0; const schedEdges = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; drawEdges(); }); };
+function ctxSet(pid) { const s = new Set(); if (!pid || !board.nodes[pid]) return s; for (const n of BB.pathOf(board, pid)) s.add(n.id); for (const n of BB.linkedOf(board, [...s])) s.add(n.id); return s; }
+
+/* ---------- view ---------- */
+function applyView() { const v = board.view; world.style.transform = `translate(${v.x}px,${v.y}px) scale(${v.k})`; vp.style.backgroundSize = `${22 * v.k}px ${22 * v.k}px`; vp.style.backgroundPosition = `${v.x}px ${v.y}px`; $('#zl').textContent = Math.round(v.k * 100) + '%'; }
+function zoomAt(f, cx, cy) { const v = board.view, k = Math.min(2, Math.max(0.2, v.k * f)), wx = (cx - v.x) / v.k, wy = (cy - v.y) / v.k; v.k = k; v.x = cx - wx * k; v.y = cy - wy * k; applyView(); saveSoon(); }
+const bounds = ns => ({ x1: Math.min(...ns.map(n => n.x)), y1: Math.min(...ns.map(n => n.y)), x2: Math.max(...ns.map(n => n.x + W)), y2: Math.max(...ns.map(n => n.y + hh(n.id))) });
+function ensureVisible(ids) {
+  const ns = ids.map(i => board.nodes[i]).filter(Boolean); if (!ns.length) return;
+  const v = board.view, b = bounds(ns), sx1 = b.x1 * v.k + v.x, sy1 = b.y1 * v.k + v.y, sx2 = b.x2 * v.k + v.x;
+  if (sx1 >= 10 && sy1 >= 60 && sx2 <= innerWidth - 10 && sy1 <= innerHeight - 200) return;
+  const gw = (b.x2 - b.x1) * v.k; v.x = gw < innerWidth - 40 ? (innerWidth - gw) / 2 - b.x1 * v.k : 20 - b.x1 * v.k; v.y = 80 - b.y1 * v.k; applyView();
+}
+function fit() {
+  const ns = Object.values(board.nodes); if (!ns.length) return;
+  const b = bounds(ns), vw = innerWidth, vh = innerHeight - 150, k = Math.min(1.1, Math.max(0.2, Math.min((vw - 40) / (b.x2 - b.x1), vh / (b.y2 - b.y1))));
+  board.view = { k, x: (vw - (b.x2 - b.x1) * k) / 2 - b.x1 * k, y: 70 + (vh - (b.y2 - b.y1) * k) / 2 - b.y1 * k }; applyView(); saveSoon();
+}
+
+/* ---------- pointer ---------- */
+const ptrs = new Map(); let drag = null, pinch = null;
+vp.addEventListener('pointerdown', e => {
+  if (e.target.closest('button,textarea,input,a,audio,video,select,summary,img.media,th')) return;
+  if (e.pointerType === 'mouse' && e.target.closest('.cbody,.qtext,.quote')) return;
+  closePanels();
+  ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (ptrs.size === 2) { for (const id of ptrs.keys()) { try { vp.setPointerCapture(id); } catch (_) {} } const [a, b] = [...ptrs.values()]; pinch = { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2, v: { ...board.view } }; drag = null; return; }
+  const el = e.target.closest('.node');
+  drag = { tap: el ? el.dataset.id : null, id: el && !e.target.closest('.cbody') ? el.dataset.id : null, sx: e.clientX, sy: e.clientY, lx: 0, ly: 0, moved: false, pid: e.pointerId };
+});
+vp.addEventListener('pointermove', e => {
+  if (!ptrs.has(e.pointerId)) return; ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pinch && ptrs.size >= 2) {
+    const [a, b] = [...ptrs.values()], d = Math.hypot(a.x - b.x, a.y - b.y), mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2, v0 = pinch.v, k = Math.min(2, Math.max(0.2, v0.k * d / pinch.d));
+    const wx = (pinch.mx - v0.x) / v0.k, wy = (pinch.my - v0.y) / v0.k; Object.assign(board.view, { k, x: mx - wx * k, y: my - wy * k }); applyView(); return;
+  }
+  if (!drag || drag.pid !== e.pointerId) return;
+  if (!drag.moved) {
+    if (Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) < 6) return;
+    drag.moved = true; drag.lx = drag.sx; drag.ly = drag.sy; try { vp.setPointerCapture(e.pointerId); } catch (_) {}
+    if (drag.id && board.nodes[drag.id]) drag.group = BB.descendants(board, drag.id).map(i => [board.nodes[i], els.get(i)]);
+    else { drag.id = null; vp.classList.add('panning'); }
+  }
+  const dx = e.clientX - drag.lx, dy = e.clientY - drag.ly; drag.lx = e.clientX; drag.ly = e.clientY;
+  if (drag.id) { const k = board.view.k; for (const [n, el] of drag.group) { n.x += dx / k; n.y += dy / k; if (el) { el.style.left = n.x + 'px'; el.style.top = n.y + 'px'; } } schedEdges(); }
+  else { board.view.x += dx; board.view.y += dy; applyView(); }
+});
+function endPtr(e) {
+  ptrs.delete(e.pointerId);
+  if (pinch) { if (ptrs.size < 2) { pinch = null; saveSoon(); } drag = null; return; }
+  if (!drag || drag.pid !== e.pointerId) return;
+  vp.classList.remove('panning'); const d = drag; drag = null;
+  if (d.moved) { saveSoon(); return; }
+  tap(d.tap);
+}
+vp.addEventListener('pointerup', endPtr);
+vp.addEventListener('pointercancel', e => { ptrs.delete(e.pointerId); pinch = null; drag = null; vp.classList.remove('panning'); });
+vp.addEventListener('wheel', e => { e.preventDefault(); if (e.ctrlKey || e.metaKey) zoomAt(Math.exp(-e.deltaY * 0.01), e.clientX, e.clientY); else { board.view.x -= e.deltaX; board.view.y -= e.deltaY; applyView(); saveSoon(); } }, { passive: false });
+function tap(id) {
+  if (linkFrom) { if (id && id !== linkFrom) toggleLink(linkFrom, id); endLink(); return; }
+  if ((getSelection() || {}).isCollapsed === false) return;
+  sel = id && sel !== id ? id : null; render();
+}
+
+/* ---------- card actions ---------- */
+nodesEl.addEventListener('click', async e => {
+  const th = e.target.closest('.tbl th'); if (th) { sortTable(th); return; }
+  const b = e.target.closest('button[data-act]'); if (!b) return;
+  const el = b.closest('.node'), id = el.dataset.id, n = board.nodes[id]; if (!n) return; const a = b.dataset.act;
+  if (linkFrom) { if (id !== linkFrom) toggleLink(linkFrom, id); endLink(); return; }
+  if (a === 'ask') openComposer(id);
+  else if (a === 'chip') openComposer(id, { preset: n.next[+b.dataset.i] });
+  else if (a === 'link') startLink(id);
+  else if (a === 'del') removeNode(id);
+  else if (a === 'edit') openEdit(id);
+  else if (a === 'expand') { if (opened.has(id)) opened.delete(id); else opened.add(id); el.classList.toggle('open', opened.has(id)); checkLong(el); }
+  else if (a === 'copy-prompt') copyPrompt(id);
+  else if (a === 'view-prompt') openPrompt(id);
+  else if (a === 'paste') openPaste(id);
+  else if (a === 'copy-code') copyText(n.content, 'Code copied');
+  else if (a === 'preview') overlay(`<iframe sandbox="allow-scripts" title="App preview"></iframe>`, c => { c.querySelector('iframe').srcdoc = n.content; });
+  else if (a === 'save') { const r = await getAsset(n.asset); if (r) saveFile(r.name || 'file', r.blob); }
+});
+nodesEl.addEventListener('click', e => { const img = e.target.closest('img.media'); if (img && img.src) overlay('<img alt="">', c => { c.querySelector('img').src = img.src; }); });
+function sortTable(th) {
+  const table = th.closest('table'), i = [...th.parentNode.children].indexOf(th), tb = table.tBodies[0]; if (!tb) return;
+  const dir = th.dataset.dir === 'asc' ? -1 : 1; th.dataset.dir = dir > 0 ? 'asc' : 'desc';
+  const rows = [...tb.rows], val = r => (r.cells[i] || {}).textContent || '', num = s => parseFloat(s.replace(/[^\d.-]/g, ''));
+  rows.sort((a, b) => { const x = val(a), y = val(b), nx = num(x), ny = num(y); return (isFinite(nx) && isFinite(ny) ? nx - ny : x.localeCompare(y)) * dir; });
+  rows.forEach(r => tb.appendChild(r));
+}
+function copyText(t, msg) { navigator.clipboard.writeText(t).then(() => toast(msg)).catch(() => dialog('Copy', 'Copying was blocked here. Select the text and copy it yourself.', t, () => hide('#dlg'), 'Done')); }
+async function saveFile(name, blob) {
+  try {
+    const d = window.claude && claude.use ? await Promise.race([claude.use('downloads'), new Promise(r => setTimeout(() => r(null), 1500))]) : null;
+    if (d) { await d.save({ filename: name, data: blob }); return; }
+  } catch (e) { if (e && e.code === 'cancelled') return; }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 3000);
+}
+
+/* ---------- highlight-to-branch ---------- */
+const selB = $('#selB');
+document.addEventListener('selectionchange', () => {
+  const s = getSelection(); if (!s || s.isCollapsed || !s.rangeCount || !s.toString().trim()) { selB.hidden = true; return; }
+  const n0 = s.anchorNode, node = n0 && (n0.nodeType === 1 ? n0 : n0.parentElement), card = node && node.closest('.node.card');
+  if (!card || !node.closest('.cbody')) { selB.hidden = true; return; }
+  const r = s.getRangeAt(0).getBoundingClientRect();
+  selB.hidden = false; selB.dataset.id = card.dataset.id;
+  selB.style.left = Math.min(innerWidth - 200, Math.max(8, r.left)) + 'px'; selB.style.top = (r.top > 120 ? r.top - 52 : r.bottom + 10) + 'px';
+});
+selB.addEventListener('pointerdown', e => e.preventDefault());
+selB.addEventListener('click', () => { const s = getSelection(), q = s ? s.toString().trim().slice(0, 2000) : '', id = selB.dataset.id; selB.hidden = true; if (q && board.nodes[id]) { s.removeAllRanges(); openComposer(id, { quote: q }); } });
+
+/* ---------- remove, link, undo ---------- */
+function removeNode(id) {
+  const ids = BB.descendants(board, id), s = new Set(ids);
+  undo = { nodes: ids.map(i => board.nodes[i]), links: board.links.filter(([a, b]) => s.has(a) || s.has(b)), board: board.id };
+  for (const i of ids) delete board.nodes[i];
+  board.links = board.links.filter(([a, b]) => !s.has(a) && !s.has(b));
+  if (s.has(sel)) sel = null; if (comp && s.has(comp.parent)) closeSheet();
+  render(); saveSoon();
+  toast(`Removed ${ids.length} card${ids.length > 1 ? 's' : ''}`, 'Undo', () => { if (!undo || undo.board !== board.id) return; for (const n of undo.nodes) { bump(n); board.nodes[n.id] = n; } board.links.push(...undo.links); undo = null; render(); saveSoon(); });
+}
+const label = n => trim(n.t === 'q' || n.t === 't' ? n.text : (n.title || L[n.kind]), 40);
+function startLink(id) { linkFrom = id; banner(`Tap a card to link it to “${label(board.nodes[id])}”. Tap a linked card to unlink.`, 'Cancel', endLink); render(); }
+function endLink() { linkFrom = null; hide('#banner'); render(); }
+function toggleLink(a, b) { const i = board.links.findIndex(([x, y]) => (x === a && y === b) || (x === b && y === a)); if (i >= 0) board.links.splice(i, 1); else board.links.push([a, b]); saveSoon(); }
+
+/* ---------- sheets ---------- */
+function openSheet(s) { closePanels(); for (const el of document.querySelectorAll('.sheet.open')) if (el !== $(s)) el.classList.remove('open'); $(s).classList.add('open'); }
+function closeSheet() { const wasComp = $('#comp').classList.contains('open'); for (const el of document.querySelectorAll('.sheet.open')) el.classList.remove('open'); if (wasComp || comp) { comp = null; render(); } }
+document.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', closeSheet));
+
+/* Ask */
+const lines = () => ta.value.split('\n').map(s => s.trim()).filter(Boolean);
+function toggleLine(q) { const ls = lines(), i = ls.indexOf(q); if (i >= 0) ls.splice(i, 1); else ls.push(q); ta.value = ls.join('\n'); }
+function branchChat(pid) { const p = pid ? BB.pathOf(board, pid) : []; for (let i = p.length - 1; i >= 0; i--) if (p[i].t === 'q' && p[i].sent && p[i].sent.chat) return p[i].sent; return null; }
+function openComposer(pid, o = {}) {
+  if (!comp || comp.parent !== pid || o.quote) {
+    comp = { parent: pid, quote: o.quote || '', app: '' }; ta.value = '';
+    const bc = branchChat(pid); $('#chatIn').value = bc ? bc.chat : ''; $('#fu').checked = !!bc; comp.app = bc ? bc.app : '';
+  }
+  if (o.preset) toggleLine(o.preset);
+  sel = pid; openSheet('#comp'); fillComposer(); render();
+  if (!o.preset) setTimeout(() => ta.focus(), 40);
+}
+function fillComposer() {
+  if (!comp) return; const p = comp.parent && board.nodes[comp.parent], ls = lines();
+  $('#from').innerHTML = p ? `Asking from <b>${esc(label(p))}</b>` : '<b>Start a new thread</b>';
+  $('#cquote').hidden = !comp.quote; $('#cquoteT').textContent = comp.quote;
+  const sugs = p && p.t === 'card' ? (p.next || []) : (Object.keys(board.nodes).length ? [] : EXAMPLES);
+  $('#sugs').innerHTML = sugs.length ? `<span class="lab">${p ? 'Suggested:' : 'Try:'}</span>` + sugs.map((s, i) => `<button class="sug${ls.includes(s) ? ' on' : ''}" data-i="${i}">${esc(s)}</button>`).join('') : '';
+  const on = prefs.apps.filter(a => a.on), apps = on.length ? on : prefs.apps;
+  const rec = BB.recommend(ls[0] || '', prefs.apps, { hasImages: !!(p && p.t === 'card' && p.asset && p.kind === 'image') });
+  const appName = comp.app && apps.some(a => a.name === comp.app) ? comp.app : '';
+  $('#segApp').innerHTML = '<span>App</span>' + `<button data-v="" class="${appName ? '' : 'on'}">Auto</button>` + apps.map(a => `<button data-v="${esc(a.name)}" class="${appName === a.name ? 'on' : ''}">${esc(a.name)}</button>`).join('');
+  const app = apps.find(a => a.name === (appName || rec.app)) || apps[0];
+  $('#segLevel').innerHTML = '<span>Model</span>' + `<button data-v="auto" class="${prefs.level === 'auto' ? 'on' : ''}">Auto</button>` + BB.LEVELS.map((lv, i) => `<button data-v="${lv}" class="${prefs.level === lv ? 'on' : ''}">${cap(lv)}<small>${esc(app.models[i] || '')}</small></button>`).join('');
+  for (const b of $('#segEffort').querySelectorAll('button')) b.classList.toggle('on', b.dataset.v === prefs.effort);
+  $('#chats').innerHTML = [...new Set(Object.values(board.nodes).filter(n => n.t === 'q' && n.sent && n.sent.chat).map(n => n.sent.chat))].map(c => `<option value="${esc(c)}">`).join('');
+  $('#fuRow').hidden = !$('#chatIn').value.trim();
+  let cx = 'Starts a new thread with no earlier context.';
+  if (p) { const path = BB.pathOf(board, p.id), lk = BB.linkedOf(board, path.map(n => n.id)).length; cx = `The prompt carries ${path.length} card${path.length === 1 ? '' : 's'} from this branch${lk ? ` and ${lk} linked card${lk === 1 ? '' : 's'}` : ''} (outlined on the board).`; }
+  if (ls.length) { const s = sentFor(ls[0]); cx += ` <b>Suggested: ${esc(BB.sentLabel(s))}</b>. ${esc(rec.why)}.`; }
+  $('#cx').innerHTML = cx;
+  const n = Math.min(ls.length, MAXQ); $('#send').textContent = n > 1 ? `Add ${n} questions` : 'Add and copy prompt'; $('#send').disabled = !n;
+  $('#hint').textContent = ls.length > MAXQ ? `Only the first ${MAXQ} are added at once.` : 'Each line becomes its own branch.';
+}
+const cap = s => s ? s[0].toUpperCase() + s.slice(1) : '';
+function sentFor(text) {
+  const p = comp && comp.parent && board.nodes[comp.parent];
+  const r = BB.recommend(text, prefs.apps, { hasImages: !!(p && p.t === 'card' && p.kind === 'image') });
+  const on = prefs.apps.filter(a => a.on), apps = on.length ? on : prefs.apps;
+  const a = apps.find(x => x.name === (comp && comp.app ? comp.app : r.app)) || apps[0];
+  const level = prefs.level === 'auto' ? r.level : prefs.level, effort = prefs.effort === 'auto' ? r.effort : prefs.effort;
+  return { app: a.name, level, model: a.models[BB.LEVELS.indexOf(level)] || '', effort, chat: $('#chatIn').value.trim().slice(0, 80) };
+}
+ta.addEventListener('input', fillComposer);
+ta.addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); $('#send').click(); } });
+$('#chatIn').addEventListener('input', () => { const bc = branchChat(comp && comp.parent); $('#fu').checked = !!(bc && bc.chat === $('#chatIn').value.trim()); fillComposer(); });
+$('#sugs').addEventListener('click', e => { const b = e.target.closest('.sug'); if (!b || !comp) return; const p = comp.parent && board.nodes[comp.parent], list = p && p.t === 'card' ? (p.next || []) : EXAMPLES, s = list[+b.dataset.i]; if (s) { toggleLine(s); fillComposer(); } });
+$('#segApp').addEventListener('click', e => { const b = e.target.closest('button'); if (!b || !comp) return; comp.app = b.dataset.v; fillComposer(); });
+$('#segLevel').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; prefs.level = b.dataset.v; savePrefs(); fillComposer(); });
+$('#segEffort').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; prefs.effort = b.dataset.v; savePrefs(); fillComposer(); });
+$('#cquoteX').addEventListener('click', () => { if (comp) { comp.quote = ''; fillComposer(); } });
+$('#send').addEventListener('click', () => {
+  const ls = lines().slice(0, MAXQ); if (!ls.length || !comp) return;
+  const pid = comp.parent && board.nodes[comp.parent] ? comp.parent : null, fu = $('#fu').checked && !!$('#chatIn').value.trim(), quote = comp.quote;
+  const ids = ls.map(text => { const id = BB.rid(); board.nodes[id] = { id, t: 'q', p: pid, x: 0, y: 0, text, quote, status: 'waiting', mode: fu ? 'followup' : 'full', sent: sentFor(text) }; return id; });
+  comp = null; closeSheet(); ta.value = ''; sel = null;
+  render(); BB.place(board, pid, ids, hh, O); render(); ensureVisible(pid ? [pid, ...ids] : ids);
+  if (ids.length === 1) copyPrompt(ids[0]); else toast(`Added ${ids.length} questions. Copy each prompt from its card.`);
+  saveSoon();
+});
+
+/* Prompt */
+function copyPrompt(id) {
+  const q = board.nodes[id], { text, attach } = BB.buildPrompt(board, id), lab = BB.sentLabel(q.sent);
+  navigator.clipboard.writeText(text).then(() => toast(`Prompt copied. Paste it into ${lab || 'your AI app'}${attach.length ? `, and add ${attach.length} attachment${attach.length > 1 ? 's' : ''} (tap View)` : ''}.`))
+    .catch(() => openPrompt(id, true));
+}
+function openPrompt(id, blocked) {
+  const q = board.nodes[id]; if (!q) return; promptId = id;
+  const { text, attach } = BB.buildPrompt(board, id);
+  $('#psH').innerHTML = `Prompt for <b>${esc(trim(q.text, 60))}</b>`;
+  $('#psRec').innerHTML = (q.sent && q.sent.app ? `Use <b>${esc(BB.sentLabel(q.sent))}</b>${q.sent.chat ? ` in your chat “${esc(q.sent.chat)}”` : ', in a new chat'}.` : '') + (blocked ? ' Copying was blocked here: select the text below and copy it.' : '');
+  for (const b of $('#psMode').querySelectorAll('button')) b.classList.toggle('on', b.dataset.v === q.mode);
+  $('#psT').value = text;
+  $('#psShare').hidden = !navigator.share;
+  $('#psAtt').innerHTML = attach.length ? '<p class="cx">Add these to the chat too:</p>' + attach.map(cid => { const c = board.nodes[cid], a = c.asset && board.assets[c.asset]; return `<div class="att" data-id="${cid}"><span>${esc(a ? a.name : (c.title || 'Image'))}</span>${c.kind === 'image' ? '<button class="mini" data-a="copy">Copy image</button>' : ''}${navigator.share ? '<button class="mini" data-a="share">Share</button>' : ''}<button class="mini" data-a="save">Save</button></div>`; }).join('') : '';
+  openSheet('#ps');
+}
+$('#psMode').addEventListener('click', e => { const b = e.target.closest('button'), q = board.nodes[promptId]; if (!b || !q) return; q.mode = b.dataset.v; bump(q); render(); saveSoon(); openPrompt(promptId); });
+$('#psCopy').addEventListener('click', () => copyText($('#psT').value, 'Prompt copied'));
+$('#psShare').addEventListener('click', () => { navigator.share({ text: $('#psT').value }).catch(() => {}); });
+$('#psPaste').addEventListener('click', () => openPaste(promptId));
+async function fileFor(cid) {
+  const c = board.nodes[cid]; if (!c) return null;
+  if (c.asset) { const r = await getAsset(c.asset); return r ? new File([r.blob], r.name || 'file', { type: r.mime || r.blob.type }) : null; }
+  if (c.kind === 'image' && c.content) return new File([c.content], (c.title || 'image').replace(/[^\w.-]+/g, '-').slice(0, 40) + '.svg', { type: 'image/svg+xml' });
+  return null;
+}
+async function toPng(file) {
+  if (file.type === 'image/png') return file;
+  const img = new Image(), u = URL.createObjectURL(file); img.src = u; await img.decode();
+  const c = document.createElement('canvas'); c.width = img.naturalWidth || 1024; c.height = img.naturalHeight || 1024; c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(u);
+  return new Promise(r => c.toBlob(r, 'image/png'));
+}
+$('#psAtt').addEventListener('click', async e => {
+  const b = e.target.closest('button[data-a]'); if (!b) return; const f = await fileFor(b.closest('.att').dataset.id); if (!f) { toast('That file is missing.'); return; }
+  try {
+    if (b.dataset.a === 'copy') { const png = await toPng(f); await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]); toast('Image copied'); }
+    else if (b.dataset.a === 'share') { if (navigator.canShare && !navigator.canShare({ files: [f] })) throw 0; await navigator.share({ files: [f] }); }
+    else saveFile(f.name, f);
+  } catch (err) { if (!err || err.name !== 'AbortError') toast(b.dataset.a === 'copy' ? 'Copying images is blocked here. Use Save, then attach the file.' : 'Sharing is not available here. Use Save instead.'); }
+});
+
+/* Paste reply */
+let td = null;
+function turndown() {
+  if (td || !window.TurndownService) return td;
+  td = new TurndownService({ headingStyle: 'atx', codeBlockStyle: 'fenced', bulletListMarker: '-', emDelimiter: '*' });
+  if (window.turndownPluginGfm) td.use(turndownPluginGfm.gfm);
+  const texOf = n => { const a = n.querySelector && n.querySelector('annotation[encoding="application/x-tex"]'); return a ? a.textContent.trim() : null; };
+  td.addRule('katex', { filter: n => n.nodeName === 'SPAN' && n.classList && (n.classList.contains('katex-display') || n.classList.contains('katex')), replacement: (c, n) => { const t = texOf(n); if (t == null) return c; return n.classList.contains('katex-display') || (n.parentNode && n.parentNode.classList && n.parentNode.classList.contains('katex-display')) ? `\n\n$$${t}$$\n\n` : `$${t}$`; } });
+  td.addRule('mathml', { filter: 'math', replacement: (c, n) => { const t = texOf(n); return t == null ? c : n.getAttribute('display') === 'block' ? `\n\n$$${t}$$\n\n` : `$${t}$`; } });
+  td.addRule('fencedLang', { filter: n => n.nodeName === 'PRE' && n.querySelector('code'), replacement: (c, n) => { const code = n.querySelector('code'), m = /language-([\w+-]+)/.exec(code.className || ''); return `\n\n\`\`\`${m ? m[1] : ''}\n${code.textContent.replace(/\n$/, '')}\n\`\`\`\n\n`; } });
+  td.remove(['script', 'style', 'button']);
+  return td;
+}
+const MDMARK = /^#{1,6}\s|^\s*[-*+]\s|^\s*\d+\.\s|\|.*\||```|\*\*|\$\$/m;
+function fromClipboard(html, plain) {
+  const useHtml = html && /<(table|h[1-6]|ul|ol|pre|strong|b|em|blockquote|code|math)\b/i.test(html) && !(plain && MDMARK.test(plain));
+  if (useHtml && turndown()) { try { return td.turndown(html).trim(); } catch (e) {} }
+  return plain || '';
+}
+function insertAt(el, t) { const s = el.selectionStart ?? el.value.length, e = el.selectionEnd ?? s; el.value = el.value.slice(0, s) + t + el.value.slice(e); el.selectionStart = el.selectionEnd = s + t.length; }
+function openPaste(qid) {
+  pasteFor = { qid: qid && board.nodes[qid] ? qid : null, files: [] };
+  $('#pt').value = ''; $('#pAsk').hidden = !!pasteFor.qid; $('#pAskIn').value = '';
+  $('#pTo').innerHTML = pasteFor.qid ? `Reply to <b>${esc(trim(board.nodes[qid].text, 70))}</b>` : '<b>Paste a reply</b>';
+  $('#pclip').hidden = !(navigator.clipboard && navigator.clipboard.read);
+  pasteFiles(); openSheet('#pp'); setTimeout(() => $('#pt').focus(), 40);
+}
+function addFiles(list) { for (const f of list) if (f && f.size < 200 * 1048576 && pasteFor.files.length < 30) pasteFor.files.push(f); pasteFiles(); }
+function pasteFiles() {
+  $('#pfiles').innerHTML = pasteFor.files.map((f, i) => `<li><span>${esc(f.name || 'pasted image')}</span><small>${esc(L[BB.fileKind(f.type, f.name)] || 'Text')} · ${size(f.size)}</small><button class="mini" data-i="${i}">Remove</button></li>`).join('');
+  pastePreview();
+}
+function pastePreview() {
+  const specs = BB.split($('#pt').value, { lexer }), counts = {};
+  for (const s of specs) counts[s.kind] = (counts[s.kind] || 0) + 1;
+  for (const f of pasteFor.files) { const k = BB.fileKind(f.type, f.name); counts[k === 'textfile' ? 'text file' : k] = (counts[k === 'textfile' ? 'text file' : k] || 0) + 1; }
+  const total = Object.values(counts).reduce((a, b) => a + b, 0);
+  $('#pprev').textContent = total ? `Makes about ${total} card${total > 1 ? 's' : ''}: ` + Object.entries(counts).map(([k, v]) => `${v} ${(L[k] || k).toLowerCase()}${v > 1 ? 's' : ''}`).join(', ') + '.' : 'Paste text, or add images and files.';
+  $('#pdone').disabled = !total;
+}
+$('#pt').addEventListener('paste', e => {
+  const cd = e.clipboardData; if (!cd) return;
+  const files = [...(cd.files || [])], html = cd.getData('text/html'), plain = cd.getData('text/plain');
+  const onlyImg = html && !plain && /^\s*(<meta[^>]*>)?\s*<img[^>]*>\s*$/i.test(html);
+  if (files.length) addFiles(files);
+  if ((html && !onlyImg) || plain) { e.preventDefault(); insertAt($('#pt'), fromClipboard(onlyImg ? '' : html, plain)); }
+  else if (files.length) e.preventDefault();
+  pastePreview();
+});
+$('#pt').addEventListener('input', pastePreview);
+$('#pfile').addEventListener('change', e => { addFiles([...e.target.files]); e.target.value = ''; });
+$('#pfiles').addEventListener('click', e => { const b = e.target.closest('button[data-i]'); if (b) { pasteFor.files.splice(+b.dataset.i, 1); pasteFiles(); } });
+const drop = $('#pdrop');
+drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('over'); });
+drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+drop.addEventListener('drop', e => { e.preventDefault(); drop.classList.remove('over'); addFiles([...e.dataTransfer.files]); });
+$('#pclip').addEventListener('click', async () => {
+  try {
+    const items = await navigator.clipboard.read(); let html = '', plain = '';
+    for (const it of items) for (const t of it.types) {
+      if (t.startsWith('image/')) { const b = await it.getType(t); addFiles([new File([b], 'pasted-image.' + t.split('/')[1], { type: t })]); }
+      else if (t === 'text/html') html = await (await it.getType(t)).text();
+      else if (t === 'text/plain') plain = await (await it.getType(t)).text();
+    }
+    if (html || plain) insertAt($('#pt'), fromClipboard(html, plain)); pastePreview();
+  } catch (e) { toast('Reading the clipboard was blocked. Long-press in the box and choose Paste.'); }
+});
+$('#pdone').addEventListener('click', async () => {
+  const btn = $('#pdone'); btn.disabled = true;
+  try {
+    const specs = BB.split($('#pt').value, { lexer });
+    for (const f of pasteFor.files) {
+      const k = BB.fileKind(f.type, f.name), ext = (f.name.split('.').pop() || '').toLowerCase();
+      if (k === 'textfile') {
+        const t = await f.text();
+        if (ext === 'csv' || ext === 'tsv') specs.push({ kind: 'table', title: f.name, content: BB.csvToMd(t, ext === 'tsv' ? '\t' : ',') });
+        else if (['json', 'yaml', 'yml', 'toml'].includes(ext)) specs.push({ kind: 'data', lang: ext, title: f.name, content: t.slice(0, 200000) });
+        else specs.push(...BB.split(t, { lexer }));
+        continue;
+      }
+      const id = BB.rid(), meta = { id, mime: f.type || 'application/octet-stream', name: f.name || 'pasted-file', size: f.size };
+      await Store.putAsset({ ...meta, blob: f }); board.assets[id] = meta;
+      specs.push({ kind: k, title: meta.name, asset: id });
+    }
+    if (!specs.length) { toast('Nothing to add yet.'); return; }
+    let qid = pasteFor.qid;
+    if (!qid || !board.nodes[qid]) {
+      qid = BB.rid(); board.nodes[qid] = { id: qid, t: 'q', p: null, x: 0, y: 0, text: $('#pAskIn').value.trim().slice(0, 4000) || 'Pasted from an AI chat', quote: '', status: 'answered', mode: 'full', sent: { app: '', level: '', model: '', effort: '', chat: '' } };
+      render(); BB.place(board, null, [qid], hh, O);
+    }
+    const q = board.nodes[qid]; q.status = 'answered'; bump(q);
+    const ids = specs.slice(0, 60).map((s, i) => { const id = BB.rid(); const c = { id, t: 'card', p: qid, x: 0, y: 0, kind: s.kind, title: String(s.title || '').slice(0, 200), content: s.content || '', lang: s.lang || '', next: (s.next || []).slice(0, 4), c: i % 4 }; if (s.asset) c.asset = s.asset; board.nodes[id] = c; return id; });
+    closeSheet(); render(); BB.place(board, qid, ids, hh, O); render(); ensureVisible([qid, ...ids]); saveSoon();
+    toast(`Added ${ids.length} card${ids.length > 1 ? 's' : ''}.`);
+  } finally { btn.disabled = false; }
+});
+$('#pasteB').addEventListener('click', () => openPaste(null));
+
+/* Edit, split, merge */
+const TEXTY = ['text', 'table', 'code', 'data', 'math', 'diagram', 'app'];
+function openEdit(id) {
+  const n = id === 'new-thought' ? { t: 't', text: '' } : board.nodes[id]; if (!n) return; editId = id;
+  const isQ = n.t === 'q' || n.t === 't', texty = isQ || TEXTY.includes(n.kind) || (n.kind === 'image' && !n.asset);
+  $('#esH').innerHTML = id === 'new-thought' ? '<b>Add a thought</b>' : `Edit <b>${esc(label(n) || 'thought')}</b>`; $('#esTitleF').hidden = isQ; $('#esTitle').value = isQ ? '' : n.title;
+  $('#esT').hidden = !texty; $('#esT').value = isQ ? n.text : (n.content || '');
+  $('#esSplit').hidden = isQ || !TEXTY.includes(n.kind); $('#esMerge').hidden = isQ || n.kind !== 'text' || !nextSib(n);
+  $('#esT').placeholder = n.t === 't' ? 'Write anything: a hunch, a question, a connection. Drag it next to related cards, link it, or ask from it.' : '';
+  openSheet('#es'); if (n.t === 't') setTimeout(() => $('#esT').focus(), 40);
+}
+const nextSib = n => { const s = BB.children(board, n.p); const i = s.findIndex(x => x.id === n.id); return s.slice(i + 1).find(x => x.t === 'card' && x.kind === 'text'); };
+$('#esSave').addEventListener('click', () => {
+  if (editId === 'new-thought') {
+    const t = $('#esT').value.trim(); if (!t) { closeSheet(); return; }
+    const v = board.view, id = BB.rid();
+    board.nodes[id] = { id, t: 't', p: null, x: (innerWidth / 2 - W / 2 - v.x) / v.k + (Math.random() * 40 - 20), y: (innerHeight / 3 - v.y) / v.k + (Math.random() * 40 - 20), text: t.slice(0, 8000) };
+    closeSheet(); render(); saveSoon(); toast('Thought added. Drag it next to related cards.'); return;
+  }
+  const n = board.nodes[editId]; if (!n) return;
+  if (n.t === 't') n.text = $('#esT').value.trim().slice(0, 8000) || n.text;
+  else if (n.t === 'q') n.text = $('#esT').value.trim().slice(0, 4000) || n.text; else { n.title = $('#esTitle').value.trim().slice(0, 200); if (!$('#esT').hidden) n.content = $('#esT').value; }
+  bump(n); closeSheet(); render(); saveSoon();
+});
+$('#esSplit').addEventListener('click', () => {
+  const n = board.nodes[editId], t = $('#esT'), pos = t.selectionStart; if (!n) return;
+  const a = t.value.slice(0, pos).trim(), b = t.value.slice(pos).trim();
+  if (!a || !b) { toast('Put the cursor where the card should split.'); return; }
+  n.content = a; n.title = $('#esTitle').value.trim() || n.title; bump(n);
+  const id = BB.rid(); board.nodes[id] = { id, t: 'card', p: n.p, x: n.x, y: n.y + hh(n.id) + GY, kind: n.kind, title: BB.titleOf(b), content: b, lang: n.lang, next: [], c: ((n.c || 0) + 1) % 4 };
+  closeSheet(); render(); BB.tidy(board, hh, O); render(); saveSoon(); toast('Split into two cards.');
+});
+$('#esMerge').addEventListener('click', () => {
+  const n = board.nodes[editId], m = n && nextSib(n); if (!m) return;
+  n.content = ($('#esT').value.trim() + '\n\n' + (m.content || '')).trim(); n.next = [...(n.next || []), ...(m.next || [])].slice(0, 4);
+  for (const k of Object.values(board.nodes)) if (k.p === m.id) k.p = n.id;
+  board.links = board.links.map(([a, b]) => [a === m.id ? n.id : a, b === m.id ? n.id : b]).filter(([a, b]) => a !== b);
+  delete board.nodes[m.id]; bump(n); closeSheet(); render(); saveSoon(); toast('Merged.');
+});
+
+/* AI apps */
+function openApps() {
+  $('#appsL').innerHTML = prefs.apps.map((a, i) => `<div class="applist" data-i="${i}"><div class="top"><input type="checkbox" ${a.on ? 'checked' : ''} aria-label="Use ${esc(a.name)}"><input data-f="name" value="${esc(a.name)}" maxlength="30" aria-label="App name">${i ? '<button class="mini" data-up>Move up</button>' : ''}</div><div class="models">${BB.LEVELS.map((lv, j) => `<div><label>${cap(lv)}</label><input data-f="m${j}" value="${esc(a.models[j] || '')}" maxlength="40"></div>`).join('')}</div><label class="check"><input type="checkbox" data-f="images" ${a.images ? 'checked' : ''}> Can make images</label></div>`).join('');
+  openSheet('#ss');
+}
+function readApps() {
+  return [...$('#appsL').children].map(d => ({ name: d.querySelector('[data-f=name]').value.trim().slice(0, 30) || 'App', on: d.querySelector('.top input[type=checkbox]').checked, models: [0, 1, 2].map(j => d.querySelector(`[data-f=m${j}]`).value.trim().slice(0, 40)), images: d.querySelector('[data-f=images]').checked }));
+}
+$('#appsL').addEventListener('click', e => { const b = e.target.closest('[data-up]'); if (!b) return; const i = +b.closest('.applist').dataset.i, a = readApps(); [a[i - 1], a[i]] = [a[i], a[i - 1]]; prefs.apps = a; openApps(); });
+$('#appAdd').addEventListener('click', () => { prefs.apps = [...readApps(), { name: 'New app', on: true, models: ['', '', ''], images: false }]; openApps(); });
+$('#appsSave').addEventListener('click', () => { prefs.apps = readApps(); savePrefs(); closeSheet(); toast('Saved your AI apps.'); });
+$('#appsB').addEventListener('click', openApps);
+
+/* ---------- Google Drive (hosted version only) ---------- */
+const DAPI = 'https://www.googleapis.com/drive/v3', DUP = 'https://www.googleapis.com/upload/drive/v3';
+const Drive = {
+  token: null, exp: 0, conf: Object.assign({ client: '', folder: '', folderName: '', files: {} }, LS.get('bb2:drive') || {}),
+  save() { LS.set('bb2:drive', this.conf); },
+  on() { return !!(this.conf.client && this.conf.folder); },
+  live() { return !!(this.token && Date.now() < this.exp - 60000); },
+  async auth() {
+    if (this.live()) return this.token;
+    await loadScript('https://accounts.google.com/gsi/client');
+    return new Promise((res, rej) => {
+      const tc = google.accounts.oauth2.initTokenClient({ client_id: this.conf.client, scope: 'https://www.googleapis.com/auth/drive.file',
+        callback: r => { if (r.error) return rej(r); this.token = r.access_token; this.exp = Date.now() + (+r.expires_in || 3600) * 1000; res(this.token); },
+        error_callback: e => rej(e) });
+      tc.requestAccessToken({ prompt: '' });
+    });
+  },
+  async req(url, opt = {}) {
+    if (!this.live()) throw { auth: true };
+    const r = await fetch(url, { ...opt, headers: { ...(opt.headers || {}), Authorization: 'Bearer ' + this.token } });
+    if (r.status === 401) { this.token = null; throw { auth: true }; }
+    if (!r.ok) throw { status: r.status };
+    return r;
+  },
+  async json(url, opt) { return (await this.req(url, opt)).json(); },
+  async blob(fid) { return (await this.req(`${DAPI}/files/${encodeURIComponent(fid)}?alt=media`)).blob(); },
+  async upload(fid, meta, blob) {
+    const b = 'bb' + Math.random().toString(36).slice(2);
+    const body = new Blob([`--${b}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(meta)}\r\n--${b}\r\nContent-Type: ${blob.type || 'application/octet-stream'}\r\n\r\n`, blob, `\r\n--${b}--`]);
+    const url = fid ? `${DUP}/files/${encodeURIComponent(fid)}?uploadType=multipart&fields=id` : `${DUP}/files?uploadType=multipart&fields=id`;
+    return (await this.json(url, { method: fid ? 'PATCH' : 'POST', headers: { 'Content-Type': `multipart/related; boundary=${b}` }, body })).id;
+  },
+  async folder() {
+    if (this.conf.folder) return this.conf.folder;
+    const q = encodeURIComponent("mimeType='application/vnd.google-apps.folder' and name='Branch Board' and trashed=false");
+    const f = (await this.json(`${DAPI}/files?q=${q}&fields=files(id,name)`)).files || [];
+    const id = f[0] ? f[0].id : (await this.json(`${DAPI}/files?fields=id`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'Branch Board', mimeType: 'application/vnd.google-apps.folder' }) })).id;
+    this.conf.folder = id; this.conf.folderName = 'Branch Board'; this.save(); return id;
+  },
+  async list() {
+    const q = encodeURIComponent(`'${this.conf.folder}' in parents and appProperties has { key='bbv' and value='2' } and trashed=false`);
+    return (await this.json(`${DAPI}/files?q=${q}&fields=files(id,name,appProperties)&pageSize=200`)).files || [];
+  }
+};
+let driveT = 0, driveChain = Promise.resolve(), driveNagged = false;
+function driveSoon() { clearTimeout(driveT); driveT = setTimeout(() => { const b = board; driveChain = driveChain.then(() => drivePush(b)).catch(driveErr); }, 2500); }
+function driveErr(e) {
+  if (e && e.auth) { setSaved('On this device · Drive needs reconnecting'); if (!driveNagged) { driveNagged = true; toast('Reconnect Google Drive to keep syncing.', 'Reconnect', driveConnect); } }
+  else setSaved('On this device · Drive sync failed, will retry');
+}
+async function drivePush(b) {
+  if (!Drive.on() || !Drive.live()) throw { auth: true };
+  const folder = Drive.conf.folder;
+  for (const m of Object.values(b.assets)) {
+    if (m.drive) continue; const r = await Store.getAsset(m.id); if (!r) continue;
+    m.drive = await Drive.upload(null, { name: `file ${m.id} ${m.name}`.slice(0, 200), parents: [folder], appProperties: { bba: m.id } }, r.blob);
+  }
+  const j = BB.toJSON(b), fid = Drive.conf.files[b.id];
+  const meta = { name: `${b.title} (${b.id}).json`.slice(0, 200), appProperties: { bbv: '2', bb: b.id, updated: String(b.updated) } };
+  if (!fid) meta.parents = [folder];
+  Drive.conf.files[b.id] = await Drive.upload(fid, meta, new Blob([JSON.stringify(j)], { type: 'application/json' })); Drive.save();
+  if (b === board) { await Store.put(serial(b)); setSaved('Saved to Google Drive'); }
+}
+async function driveSync() {
+  const files = await Drive.list(), seen = new Set();
+  for (const f of files) {
+    const p = f.appProperties || {}, id = p.bb, upd = +p.updated || 0; if (!BB.okId(id)) continue;
+    seen.add(id); Drive.conf.files[id] = f.id;
+    const local = boards.find(b => b.id === id);
+    if (!local || upd > local.updated) {
+      const raw = await (await Drive.req(`${DAPI}/files/${encodeURIComponent(f.id)}?alt=media`)).json();
+      const b = BB.clean(raw, { id, updated: upd }); await Store.put(serial(b));
+      const e = { id, title: b.title, updated: b.updated }, i = boards.findIndex(x => x.id === id); if (i >= 0) boards[i] = e; else boards.push(e);
+      if (id === board.id && !saveT) show(b);
+    }
+  }
+  Drive.save();
+  for (const lb of boards) if (!seen.has(lb.id)) { const r = lb.id === board.id ? board : await Store.get(lb.id).then(x => x && BB.clean(x)); if (r) await drivePush(r); }
+  if (board.updated && !seen.has(board.id)) await drivePush(board);
+  boards.sort((a, c) => c.updated - a.updated); renderBoards(); setSaved('Saved to Google Drive');
+}
+async function driveConnect() {
+  if (!Drive.conf.client) { openDrive(); return; }
+  try { setSaved('Connecting to Google Drive…'); await Drive.auth(); await Drive.folder(); driveChain = driveChain.then(driveSync).catch(driveErr); await driveChain; driveNagged = false; if ($('#ds').classList.contains('open')) openDrive(); }
+  catch (e) { setSaved('On this device'); toast(e && e.auth === undefined && e.type === 'popup_closed' ? 'Google sign-in was closed.' : 'Could not connect to Google Drive. Check the client ID and this page\'s address in Google Cloud.'); }
+}
+function openDrive() {
+  loadScript('https://accounts.google.com/gsi/client').catch(() => {});
+  $('#dClient').value = Drive.conf.client || '';
+  $('#dStatus').innerHTML = Drive.on() ? `Syncing to the <b>${esc(Drive.conf.folderName || 'Branch Board')}</b> folder in your Drive${Drive.live() ? '' : ' (tap Connect to sign in again)'}. You can move that folder anywhere, such as into Readables; syncing follows it.` : 'Not connected. Boards are saved on this device only.';
+  $('#dOff').hidden = !Drive.on(); openSheet('#ds');
+}
+$('#driveB').addEventListener('click', () => { closePanels(); openDrive(); });
+$('#dGo').addEventListener('click', () => { const c = $('#dClient').value.trim(); if (!/\.apps\.googleusercontent\.com$/.test(c)) { toast('That doesn\'t look like a Google OAuth client ID.'); return; } if (c !== Drive.conf.client) { Drive.conf = { client: c, folder: '', folderName: '', files: {} }; Drive.token = null; } Drive.save(); driveConnect(); });
+$('#dOff').addEventListener('click', () => { Drive.conf = { client: Drive.conf.client, folder: '', folderName: '', files: {} }; Drive.token = null; Drive.save(); for (const b of Object.values(board.assets)) delete b.drive; openDrive(); setSaved('Saved on this device'); toast('Drive disconnected. Your Drive files stay where they are.'); });
+
+/* ---------- flash, overlay, dialog ---------- */
+function hide(s) { const el = $(s); el.classList.remove('open'); if (s === '#dlg' || s === '#ov') el.hidden = true; }
+function banner(t, btn, fn) { $('#bannerT').textContent = t; $('#bannerB').textContent = btn; $('#bannerB').onclick = fn; $('#banner').classList.add('open'); }
+let toastT = 0;
+function toast(t, btn, fn) { $('#toastT').textContent = t; const b = $('#toastB'); b.hidden = !btn; b.textContent = btn || ''; b.onclick = () => { hide('#toast'); fn && fn(); }; $('#toast').classList.add('open'); clearTimeout(toastT); toastT = setTimeout(() => hide('#toast'), 7000); }
+function notice(t) { const n = $('#notice'); n.textContent = t; n.hidden = false; }
+function overlay(html, fill) { $('#ovC').innerHTML = html; fill && fill($('#ovC')); $('#ov').hidden = false; }
+$('#ovX').addEventListener('click', () => { $('#ovC').innerHTML = ''; hide('#ov'); });
+function dialog(h, p, val, ok, okText) { $('#dlgH').textContent = h; $('#dlgP').textContent = p; $('#dlgT').value = val; $('#dlgOk').textContent = okText || 'OK'; $('#dlgOk').onclick = ok; $('#dlg').hidden = false; setTimeout(() => { $('#dlgT').focus(); if (val) $('#dlgT').select(); }, 30); }
+$('#dlgX').addEventListener('click', () => hide('#dlg'));
+
+/* ---------- boards ---------- */
+function show(b) {
+  board = b; sel = null; linkFrom = null; comp = null; hide('#banner'); closeSheet();
+  for (const [, el] of els) { ro.unobserve(el); el.remove(); } els.clear(); longs.clear(); opened.clear();
+  $('#title').value = board.title; applyView(); render(); renderBoards();
+  if (!Object.keys(board.nodes).length) openComposer(null);
+}
+async function openBoard(id) {
+  if (saveT) saveNow(); await chain;
+  const r = await Store.get(id); if (!r) { toast('That board could not be opened.'); return; }
+  show(BB.clean(r)); LS.set('bb2:last', id); closePanels();
+}
+function renderBoards() {
+  const list = boards.some(b => b.id === board.id) ? boards : [{ id: board.id, title: board.title, updated: board.updated }, ...boards];
+  $('#blist').innerHTML = list.map(b => `<div class="brow${b.id === board.id ? ' cur' : ''}" data-id="${esc(b.id)}"><button class="row" data-open>${esc(b.title || 'Untitled board')}<small>${b.updated ? esc(new Date(b.updated).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })) : 'new'}</small></button><button class="mini" data-del>Delete</button></div>`).join('');
+}
+$('#blist').addEventListener('click', e => {
+  const r = e.target.closest('.brow'); if (!r) return; const id = r.dataset.id;
+  if (e.target.closest('[data-open]')) { if (id !== board.id) openBoard(id); else closePanels(); }
+  else if (e.target.closest('[data-del]')) r.innerHTML = '<span class="row">Delete this board and its files?</span><button class="mini danger" data-yes>Delete</button><button class="mini" data-no>Keep</button>';
+  else if (e.target.closest('[data-yes]')) deleteBoard(id);
+  else if (e.target.closest('[data-no]')) renderBoards();
+});
+async function deleteBoard(id) {
+  const r = id === board.id ? serial(board) : await Store.get(id);
+  boards = boards.filter(b => b.id !== id);
+  if (r) await Store.delAssets(Object.keys(r.assets || {}));
+  const fid = Drive.conf.files[id]; if (fid && Drive.live()) { Drive.req(`${DAPI}/files/${encodeURIComponent(fid)}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ trashed: true }) }).catch(() => {}); delete Drive.conf.files[id]; Drive.save(); }
+  await Store.del(id);
+  if (id === board.id) { clearTimeout(saveT); saveT = 0; if (boards[0]) await openBoard(boards[0].id); else show(BB.newBoard()); }
+  renderBoards(); toast('Board deleted');
+}
+function closePanels() { $('#boardsP').classList.remove('open'); $('#moreP').classList.remove('open'); }
+$('#boardsB').addEventListener('click', () => { const o = $('#boardsP').classList.contains('open'); closePanels(); if (!o) { renderBoards(); $('#boardsP').classList.add('open'); } });
+$('#moreB').addEventListener('click', () => { const o = $('#moreP').classList.contains('open'); closePanels(); if (!o) $('#moreP').classList.add('open'); });
+$('#newB').addEventListener('click', () => { if (saveT) saveNow(); show(BB.newBoard()); closePanels(); });
+$('#title').addEventListener('input', e => { board.title = e.target.value.slice(0, 80) || 'Untitled board'; saveSoon(); });
+$('#tidyB').addEventListener('click', () => { render(); BB.tidy(board, hh, O); render(); fit(); });
+$('#fitB').addEventListener('click', fit);
+$('#newQ').addEventListener('click', () => openComposer(null));
+$('#newT').addEventListener('click', () => openEdit('new-thought'));
+$('#zIn').addEventListener('click', () => zoomAt(1.2, innerWidth / 2, innerHeight / 2));
+$('#zOut').addEventListener('click', () => zoomAt(1 / 1.2, innerWidth / 2, innerHeight / 2));
+$('#zl').addEventListener('click', () => zoomAt(1 / board.view.k, innerWidth / 2, innerHeight / 2));
+$('#delCur').addEventListener('click', () => { closePanels(); renderBoards(); $('#boardsP').classList.add('open'); const r = $(`#blist .brow[data-id="${board.id}"]`); if (r) r.querySelector('[data-del]').click(); });
+const slug = s => (String(s || 'board').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'board').slice(0, 50);
+$('#exportB').addEventListener('click', async () => {
+  closePanels(); if (!window.JSZip) { toast('Export needs the zip library, which did not load.'); return; }
+  const zip = new JSZip(), j = BB.toJSON(board), used = new Set(Object.values(board.nodes).map(n => n.asset).filter(Boolean));
+  j.assets = j.assets.filter(a => used.has(a.id));
+  for (const a of j.assets) { const r = await getAsset(a.id); if (r) { a.path = `assets/${a.id}-${slug(a.name.replace(/\.[^.]+$/, ''))}${/\.[a-z0-9]{1,5}$/i.test(a.name) ? a.name.slice(a.name.lastIndexOf('.')).toLowerCase() : ''}`; zip.file(a.path, r.blob); } }
+  zip.file('board.json', JSON.stringify(j, null, 1));
+  saveFile(slug(board.title) + '.branchboard', await zip.generateAsync({ type: 'blob' }));
+});
+$('#importB').addEventListener('click', () => { closePanels(); $('#importF').click(); });
+$('#importF').addEventListener('change', async e => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+  try {
+    let raw, blobs = {};
+    if (/\.json$/i.test(f.name) || f.type === 'application/json') raw = JSON.parse(await f.text());
+    else { const zip = await JSZip.loadAsync(f), bj = zip.file('board.json'); if (!bj) throw 0; raw = JSON.parse(await bj.async('string')); for (const a of raw.assets || []) if (a && a.path && zip.file(a.path)) blobs[a.id] = await zip.file(a.path).async('blob'); }
+    const b = BB.clean(raw, { newId: true, remapAssets: true, title: String((raw && raw.title) || 'Imported board').slice(0, 70) });
+    for (const [oldId, newId] of Object.entries(b._amap)) { const m = b.assets[newId]; if (blobs[oldId]) await Store.putAsset({ ...m, blob: new Blob([blobs[oldId]], { type: m.mime }) }); else delete b.assets[newId]; }
+    if (!Object.keys(b.nodes).length) { toast('No cards found in that file.'); return; }
+    if (saveT) saveNow(); show(b); saveSoon(); setTimeout(fit, 60); toast('Board imported.');
+  } catch (err) { toast('That file could not be read as a board.'); }
+});
+$('#copyB').addEventListener('click', () => { closePanels(); copyText(JSON.stringify(BB.toJSON(board), null, 1), 'Board copied as JSON'); });
+let installEv = null;
+addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEv = e; $('#installB').hidden = false; });
+$('#installB').addEventListener('click', async () => { closePanels(); if (installEv) { installEv.prompt(); await installEv.userChoice.catch(() => {}); installEv = null; $('#installB').hidden = true; } });
+document.addEventListener('keydown', e => { if (e.key !== 'Escape') return; if (!$('#dlg').hidden) hide('#dlg'); else if (!$('#ov').hidden) $('#ovX').click(); else if (linkFrom) endLink(); else if (document.querySelector('.sheet.open')) closeSheet(); else closePanels(); });
+addEventListener('pagehide', () => { if (saveT) saveNow(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden && saveT) saveNow(); });
+
+/* ---------- start ---------- */
+(async () => {
+  const ok = await Store.open();
+  if (!ok) notice('Saving is off in this view: boards last until you close the page. Export to keep one.');
+  if (!window.marked) notice('Some libraries did not load, so replies show as plain text. Check your connection.');
+  boards = await Store.list().catch(() => []);
+  const last = LS.get('bb2:last'); let b = null;
+  for (const id of [last, boards[0] && boards[0].id]) { if (b || !id) continue; const r = await Store.get(id).catch(() => null); if (r) b = BB.clean(r); }
+  show(b || BB.newBoard());
+  if (Drive.on()) { loadScript('https://accounts.google.com/gsi/client').catch(() => {}); setSaved('On this device · connect Drive to sync'); toast('Sync with Google Drive?', 'Connect', driveConnect); }
+  try { if ('serviceWorker' in navigator && location.protocol === 'https:' && window.self === window.top) navigator.serviceWorker.register('sw.js').catch(() => {}); } catch (e) {}
+})();
+}

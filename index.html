@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Branch Board</title>
+<meta name="description" content="Branch AI replies into cards on a canvas, with any AI app.">
+<meta name="theme-color" content="#f3f3ef">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&family=Kalam:wght@700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="vp"><div id="world"><svg id="edges" aria-hidden="true"></svg><div id="nodes"></div></div></div>
+
+<div id="empty" hidden><div class="paper" style="--c:var(--y);--r:-1deg">
+  <h3>Branch any AI's replies into cards.</h3>
+  <p><b>New question</b> writes a prompt with all the context and suggests which AI app, model and effort to use. Paste it there, then bring the reply back with <b>Paste reply</b>: text, tables, code, maths, diagrams, images and files all become cards.</p>
+  <p>Select words in any card to branch from just that part. <b>Link</b> pulls a card from another branch into the context. Everything stays on this device.</p>
+</div></div>
+
+<div class="bar">
+  <div class="pill"><button id="boardsB" aria-haspopup="true">Boards</button><input id="title" aria-label="Board title" maxlength="80"></div>
+  <div class="grow"></div>
+  <span class="saved" id="saved">Saved on this device</span>
+  <div class="pill"><button id="pasteB">Paste</button><button id="tidyB">Tidy</button><button id="fitB">Fit</button><button id="moreB" aria-haspopup="true">More</button></div>
+</div>
+
+<div class="panel" id="boardsP"><div class="phead">Your boards</div><div id="blist"></div><hr><button class="row" id="newB">New board</button></div>
+<div class="panel" id="moreP">
+  <div class="phead" id="saved2">Saved on this device</div>
+  <button class="row" id="exportB">Export board file (.branchboard)</button>
+  <button class="row" id="importB">Import a board file</button>
+  <button class="row" id="copyB">Copy board as JSON</button>
+  <button class="row" id="appsB">AI apps and models</button>
+  <button class="row" id="driveB">Google Drive sync</button>
+  <button class="row" id="installB" hidden>Install app</button>
+  <hr><button class="row danger" id="delCur">Delete this board</button>
+</div>
+<input type="file" id="importF" accept=".branchboard,.zip,.json,application/json,application/zip" hidden>
+
+<div id="notice" hidden></div>
+<div class="flash" id="banner"><span id="bannerT"></span><button id="bannerB">Cancel</button></div>
+<div class="flash" id="toast"><span id="toastT"></span><button id="toastB">Undo</button></div>
+<button id="selB" hidden>Branch from selection</button>
+
+<div class="fabs"><button class="fab" id="newQ">New question</button><button class="fab alt" id="newT">Add thought</button></div>
+<div class="pill zoom"><button id="zOut" aria-label="Zoom out">−</button><button id="zl" aria-label="Reset zoom">100%</button><button id="zIn" aria-label="Zoom in">+</button></div>
+
+<!-- Ask -->
+<section class="sheet" id="comp" aria-label="Ask">
+  <div class="shead"><div class="from" id="from"></div><button class="ghost" data-close>Close</button></div>
+  <div class="quotebox" id="cquote" hidden><blockquote id="cquoteT"></blockquote><button class="mini" id="cquoteX">Remove</button></div>
+  <textarea id="ta" placeholder="Type a question. Put each question on its own line to branch several at once."></textarea>
+  <div class="sugs" id="sugs"></div>
+  <div class="seg" id="segApp"><span>App</span></div>
+  <div class="seg" id="segLevel"><span>Model</span></div>
+  <div class="seg" id="segEffort"><span>Effort</span><button data-v="auto">Auto</button><button data-v="low">Low</button><button data-v="medium">Medium</button><button data-v="high">High</button></div>
+  <div class="field"><label for="chatIn">Chat in that app <small>(optional name, so later questions on this branch can continue it)</small></label><input id="chatIn" list="chats" maxlength="80" placeholder="e.g. ikigai thread"><datalist id="chats"></datalist></div>
+  <label class="check" id="fuRow" hidden><input type="checkbox" id="fu"> Continue that chat: copy only the new question</label>
+  <div class="cx" id="cx"></div>
+  <div class="send"><button class="primary" id="send">Add and copy prompt</button><span class="hint" id="hint"></span></div>
+</section>
+
+<!-- Paste reply -->
+<section class="sheet" id="pp" aria-label="Paste reply">
+  <div class="shead"><div class="from" id="pTo"></div><button class="ghost" data-close>Close</button></div>
+  <div class="field" id="pAsk"><label for="pAskIn">What was asked? <small>(optional)</small></label><input id="pAskIn" maxlength="300" placeholder="Pasted from an AI chat"></div>
+  <textarea id="pt" placeholder="Paste the AI's reply here. Tables, code, maths and images come along when the app copies them."></textarea>
+  <div class="drop" id="pdrop"><span>Drop images or files here, or</span><label class="mini"><input type="file" id="pfile" multiple hidden>choose files</label><button class="mini" id="pclip" hidden>Paste from clipboard</button></div>
+  <ul class="files" id="pfiles"></ul>
+  <div class="cx" id="pprev"></div>
+  <div class="send"><button class="primary" id="pdone">Add cards</button></div>
+</section>
+
+<!-- Prompt -->
+<section class="sheet" id="ps" aria-label="Prompt">
+  <div class="shead"><div class="from" id="psH"></div><button class="ghost" data-close>Close</button></div>
+  <div class="cx" id="psRec"></div>
+  <div class="seg" id="psMode"><span>Send</span><button data-v="full">Full prompt</button><button data-v="followup">Follow-up only</button></div>
+  <textarea id="psT" readonly></textarea>
+  <div class="send"><button class="primary" id="psCopy">Copy prompt</button><button class="ghost" id="psShare" hidden>Share</button><button class="ghost" id="psPaste">Paste reply</button></div>
+  <div id="psAtt"></div>
+</section>
+
+<!-- Edit -->
+<section class="sheet" id="es" aria-label="Edit card">
+  <div class="shead"><div class="from" id="esH">Edit</div><button class="ghost" data-close>Close</button></div>
+  <div class="field" id="esTitleF"><label for="esTitle">Title</label><input id="esTitle" maxlength="200"></div>
+  <textarea id="esT"></textarea>
+  <div class="send"><button class="primary" id="esSave">Save</button><button class="ghost" id="esSplit">Split at cursor</button><button class="ghost" id="esMerge">Merge with next card</button></div>
+</section>
+
+<!-- AI apps -->
+<section class="sheet" id="ss" aria-label="AI apps">
+  <div class="shead"><div class="from"><b>Your AI apps</b></div><button class="ghost" data-close>Close</button></div>
+  <p class="cx">Turn on the apps you use. The first one turned on is suggested by default. Model names are what you'll pick in that app for fast, strong and strongest.</p>
+  <div id="appsL"></div>
+  <div class="send"><button class="ghost" id="appAdd">Add an app</button><button class="primary" id="appsSave">Save</button></div>
+</section>
+
+<!-- Google Drive -->
+<section class="sheet" id="ds" aria-label="Google Drive">
+  <div class="shead"><div class="from"><b>Save boards to Google Drive</b></div><button class="ghost" data-close>Close</button></div>
+  <p class="cx" id="dStatus"></p>
+  <div class="field"><label for="dClient">Google OAuth client ID <small>(one-time setup, steps in the README)</small></label><input id="dClient" placeholder="1234-abc.apps.googleusercontent.com" autocomplete="off"></div>
+  <p class="cx">Branch Board makes a <b>Branch Board</b> folder in your Drive and can only see the files it creates there. Move that folder into Readables and syncing follows it. Boards are also kept on this device, so it works offline.</p>
+  <div class="send"><button class="primary" id="dGo">Connect</button><button class="ghost" id="dOff" hidden>Disconnect</button></div>
+</section>
+
+<div id="ov" hidden><div class="ovbox"><button class="ghost" id="ovX">Close</button><div id="ovC"></div></div></div>
+<div id="dlg" role="dialog" aria-modal="true" hidden><div class="box"><h2 id="dlgH"></h2><p id="dlgP"></p><textarea id="dlgT" spellcheck="false"></textarea><div class="send"><button class="primary" id="dlgOk">OK</button><button class="ghost" id="dlgX">Close</button></div></div></div>
+
+<script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/lib/marked.umd.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/turndown@7.2.0/dist/turndown.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/turndown-plugin-gfm@1.0.2/dist/turndown-plugin-gfm.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/mhchem.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@highlightjs/cdn-assets@11.9.0/highlight.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
+<script src="core.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
