@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Branch Board: Privacy</title>
+<style>
+  body { font: 16px/1.6 system-ui, sans-serif; max-width: 42rem; margin: 2rem auto; padding: 0 1rem; color: #222; }
+  h1 { font-size: 1.6rem; } h2 { font-size: 1.1rem; margin-top: 1.8rem; }
+  a { color: #1a5fb4; }
+</style>
+</head>
+<body>
+<h1>Branch Board: Privacy</h1>
+<p>Branch Board is a free, open-source app that turns AI conversations into a branching board of cards. This page says what happens to your data.</p>
+
+<h2>What stays on your device</h2>
+<p>Your boards are saved in your own browser on your own device. There is no Branch Board account, and the app has no analytics or advertising.</p>
+
+<h2>Google Drive (optional)</h2>
+<p>If you tap Connect to Google Drive, the app asks for one permission: <code>drive.file</code>. With it, the app can see and change only the files it creates itself, in a folder called "Branch Board" in your own Drive. It cannot see any of your other files. Boards, and the app's settings, are kept in that folder so your devices can share them. The data goes between your browser and your Drive; it does not pass through any server of mine. You can disconnect in the app at any time, and you can remove the app's access in your Google Account settings.</p>
+
+<h2>Claude connector (optional)</h2>
+<p>If you set up the connector, your own Cloudflare Worker (in your own Cloudflare account) holds the text of chats you send and a text copy of your boards so Claude can read them. This runs under your account, not mine.</p>
+
+<h2>Bug reports (optional)</h2>
+<p>If you send a bug report from the app, it is saved to a "Bug reports" folder in your own Drive. Nothing is sent anywhere else.</p>
+
+<h2>Sharing and selling</h2>
+<p>I do not collect, sell, share or use your data. The app's code is public at <a href="https://github.com/vikmmn/branch-board">github.com/vikmmn/branch-board</a>.</p>
+
+<h2>Questions</h2>
+<p>Open an issue at <a href="https://github.com/vikmmn/branch-board/issues">github.com/vikmmn/branch-board/issues</a>.</p>
+</body>
+</html>
