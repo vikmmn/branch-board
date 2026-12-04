@@ -5,6 +5,7 @@
   "compatibility_date": "2025-09-01",
   "durable_objects": { "bindings": [{ "name": "HUB", "class_name": "Hub" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Hub"] }],
-  "vars": { "ALLOW_ORIGIN": "https://vikmmn.github.io" }
+  "vars": { "ALLOW_ORIGIN": "https://vikmmn.github.io", "GOOGLE_CLIENT_ID": "1074271280862-t6ao4br7rr8m0b302t9q2444ft198he0.apps.googleusercontent.com" }
+  // GOOGLE_SECRET (the Google client secret) is also NOT stored here; set it the same way.
   // SECRET is NOT stored here. Set it in the Cloudflare dashboard: Worker > Settings > Variables and Secrets.
 }

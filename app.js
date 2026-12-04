@@ -692,15 +692,51 @@ $('#appsB').addEventListener('click', openApps);
 /* ---------- Google Drive (hosted version only) ---------- */
 const DAPI = 'https://www.googleapis.com/drive/v3', DUP = 'https://www.googleapis.com/upload/drive/v3';
 /* The Google client ID is public by design (it only names this app, it is not a password), so every device uses it and nobody has to type one. */
+/* The connector Worker also does Google's token exchange, so the app can stay signed in to Drive without any renewal window (see connector/src/index.js, /google/...). */
+const WORKER = 'https://branch-board-connector.vikrammaan-s-trehan.workers.dev';
 const DEFAULT_CLIENT = '1074271280862-t6ao4br7rr8m0b302t9q2444ft198he0.apps.googleusercontent.com';
 const Drive = {
+  gready: null, gt: 0, refresh: LS.get('bb2:drt') || '',
   token: null, exp: 0, conf: Object.assign({ client: '', folder: '', folderName: '', files: {}, sync: {}, signed: false }, LS.get('bb2:drive') || {}),
   save() { LS.set('bb2:drive', this.conf); },
   on() { return !!(this.conf.client && this.conf.folder); },
   live() { return !!(this.token && Date.now() < this.exp - 60000); },
   near() { return !!this.token && Date.now() > this.exp - 6 * 60000; },   // within 6 minutes of running out
+  /* Is the Worker set up to keep us signed in? (cached; false when it cannot be reached, so the old way still works) */
+  async checkReady() {
+    if (this.gready !== null && Date.now() - this.gt < 600000) return this.gready;
+    try { const r = await fetch(WORKER + '/google/ready'); this.gready = !!(await r.json()).ready; this.gt = Date.now(); } catch (e) {}
+    return !!this.gready;
+  },
+  /* A fresh hour of access from the long-lived key: an ordinary request, so nothing flashes. */
+  async viaRefresh() {
+    let r; try { r = await fetch(WORKER + '/google/refresh', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ refresh_token: this.refresh }) }); } catch (e) { throw { net: true }; }
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.access_token) { if (j.error === 'invalid_grant') { this.refresh = ''; LS.set('bb2:drt', null); } throw { refreshFailed: true }; }
+    this.token = j.access_token; this.exp = Date.now() + (+j.expires_in || 3600) * 1000; LS.set('bb2:dtok', { t: this.token, e: this.exp }); return this.token;
+  },
+  /* The one visible sign-in, once per device: a Google window that hands its result to the Worker, which gives us the long-lived key. Must start from a tap. */
+  codeSignIn() {
+    const s = Array.from(crypto.getRandomValues(new Uint8Array(24)), b => (b % 36).toString(36)).join('');
+    return new Promise((res, rej) => {
+      const w = window.open(WORKER + '/google/start?s=' + s, 'bbgoogle', 'width=480,height=660');
+      if (!w) return rej({ type: 'popup_failed_to_open' });
+      let done = false; const end = () => { done = true; removeEventListener('message', on); clearInterval(iv); clearTimeout(to); };
+      const on = e => {
+        const d = e.data; if (e.origin !== WORKER || !d || d.bb !== 'google' || d.state !== s || done) return; end();
+        if (d.error || !d.access_token) return rej({ type: 'denied' });
+        this.token = d.access_token; this.exp = Date.now() + (+d.expires_in || 3600) * 1000; LS.set('bb2:dtok', { t: this.token, e: this.exp });
+        if (d.refresh_token) { this.refresh = d.refresh_token; LS.set('bb2:drt', this.refresh); }
+        if (!this.conf.signed) { this.conf.signed = true; this.save(); } res(this.token);
+      };
+      addEventListener('message', on);
+      const iv = setInterval(() => { if (w.closed && !done) { end(); rej({ type: 'popup_closed' }); } }, 600), to = setTimeout(() => { if (!done) { end(); rej({ type: 'timeout' }); } }, 300000);
+    });
+  },
   async auth(prompt = '') {
     if (this.live()) return this.token;
+    if (this.refresh) { try { return await this.viaRefresh(); } catch (e) { if (e && e.net) throw e; } }
+    if (this.gready === true) return this.codeSignIn();
     await loadScript('https://accounts.google.com/gsi/client');
     return new Promise((res, rej) => {
       const tc = google.accounts.oauth2.initTokenClient({ client_id: this.conf.client, scope: 'https://www.googleapis.com/auth/drive.file',
@@ -711,7 +747,7 @@ const Drive = {
   },
   /* Renew the sign-in without asking: Google already has your permission, so with prompt 'none' it hands back a fresh hour with no screen.
      If the browser blocks that (it needs a tap), we give up quietly and try again on your next tap. */
-  async silent() { await Promise.race([this.auth('none'), new Promise((_, no) => setTimeout(() => no({ timeout: true }), 10000))]); },
+  async silent() { if (this.refresh) return this.viaRefresh(); if (await this.checkReady()) throw { needSignIn: true }; await Promise.race([this.auth('none'), new Promise((_, no) => setTimeout(() => no({ timeout: true }), 10000))]); },
   async req(url, opt = {}) {
     if (!this.live()) throw { auth: true };
     const r = await fetch(url, { ...opt, headers: { ...(opt.headers || {}), Authorization: 'Bearer ' + this.token } });
@@ -764,6 +800,7 @@ async function uploadBoard(b) {
 /* Save to Drive. First look at Drive's copy: if another device changed it since we last agreed,
    merge before sending, so nothing the other device did is overwritten. */
 async function drivePush(b) {
+  if (Drive.on() && !Drive.live() && Drive.refresh) await Drive.viaRefresh().catch(() => {});
   if (!Drive.on() || !Drive.live()) throw { auth: true };
   const fid = Drive.conf.files[b.id];
   if (fid) {
@@ -852,16 +889,20 @@ async function driveSync() {
 /* The background check: about once a minute while the page is visible and online, and the moment you come back to it. */
 let renewing = false, renewT = 0, renewFails = 0;
 /* Google's quiet renewal flashes a small window for a second or two, so it is rationed: at most once per 5 minutes, and after a failure the wait doubles (10, 20, 40, 60 minutes). A tap never retries inside that wait. */
-const renewOk = () => Date.now() - renewT > Math.min(60, 5 * 2 ** renewFails) * 60000;
+const renewOk = () => Drive.refresh ? Date.now() - renewT > 20000 : Date.now() - renewT > Math.min(60, 5 * 2 ** renewFails) * 60000;   // with the long-lived key there is no window, so no rationing
+const needRenew = () => !Drive.live() || (!!Drive.refresh && Drive.near());
+/* Once per session, and only on a device that has not done the one-time sign-in yet. */
+let askedGoogle = false;
+function askGoogle() { if (askedGoogle) return; askedGoogle = true; banner('Sign in to Google Drive once, and it will never ask again.', 'Sign in', () => { hide('#banner'); driveConnect(); }); setTimeout(() => { if ($('#bannerB').textContent === 'Sign in') hide('#banner'); }, 40000); }
 async function driveRenew() {
   if (renewing || !Drive.on() || !Drive.conf.signed) return false;
   renewing = true; renewT = Date.now();
-  try { await Drive.silent(); renewFails = 0; } catch (e) { renewFails = Math.min(renewFails + 1, 4); }
+  try { await Drive.silent(); renewFails = 0; } catch (e) { if (e && e.needSignIn) { setSaved('On this device · sign in to Drive once to sync'); askGoogle(); } else if (!(e && e.net)) renewFails = Math.min(renewFails + 1, 4); }
   renewing = false; return Drive.live();
 }
 function driveTick() {
   if (!Drive.on() || document.hidden || navigator.onLine === false || driveBusy) return;
-  if (!Drive.live() && renewOk())       // the sign-in lasts about an hour; renewed only when it has run out (never just before, which would flash for nothing)
+  if (needRenew() && renewOk())       // the sign-in lasts about an hour; with the long-lived key it is renewed just before it runs out, otherwise only once it has
     driveRenew().then(ok => { if (ok) driveTick(); else if (!Drive.live()) setSaved('On this device · Drive syncs on your next tap'); });
   if (!Drive.live()) return;
   if (drag && drag.moved) return;                                              // never in the middle of a drag
@@ -871,13 +912,14 @@ setInterval(driveTick, 60000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) driveTick(); });
 addEventListener('online', driveTick);
 /* Browsers only allow the quiet renewal from a tap, so any tap on the page while the sign-in is stale or nearly out renews it, with nothing shown. */
-addEventListener('pointerdown', () => { if (Drive.on() && Drive.conf.signed && !renewing && !Drive.live() && renewOk()) driveRenew().then(ok => { if (ok) { driveNagged = false; driveTick(); } }); }, true);
+addEventListener('pointerdown', () => { if (Drive.on() && Drive.conf.signed && !renewing && needRenew() && renewOk()) driveRenew().then(ok => { if (ok) { driveNagged = false; driveTick(); } }); }, true);
 async function driveConnect() {
   if (!Drive.conf.client) { openDrive(); return; }
   try { setSaved('Connecting to Google Drive…'); await Drive.auth(); await Drive.folder(); driveChain = driveChain.then(driveSync).catch(driveErr); await driveChain; driveNagged = false; if ($('#ds').classList.contains('open')) openDrive(); }
   catch (e) { setSaved('On this device'); toast(e && e.auth === undefined && e.type === 'popup_closed' ? 'Google sign-in was closed.' : 'Could not connect to Google Drive. Check the client ID and this page\'s address in Google Cloud.'); }
 }
 function openDrive() {
+  Drive.checkReady();
   loadScript('https://accounts.google.com/gsi/client').catch(() => {});
   $('#dClient').value = Drive.conf.client || '';
   $('#dStatus').innerHTML = Drive.on() ? `Syncing to the <b>${esc(Drive.conf.folderName || 'Branch Board')}</b> folder in your Drive${Drive.live() ? '' : ' (tap Connect to sign in again)'}. You can move that folder anywhere, such as into Readables; syncing follows it.` : 'Not connected. Boards are saved on this device only.';
@@ -885,7 +927,7 @@ function openDrive() {
 }
 $('#driveB').addEventListener('click', () => { closePanels(); openDrive(); });
 $('#dGo').addEventListener('click', () => { const c = $('#dClient').value.trim(); if (!/\.apps\.googleusercontent\.com$/.test(c)) { toast('That doesn\'t look like a Google OAuth client ID.'); return; } if (c !== Drive.conf.client) { Drive.conf = { client: c, folder: '', folderName: '', files: {}, sync: {} }; Drive.token = null; } Drive.save(); driveConnect(); });
-$('#dOff').addEventListener('click', () => { LS.set('bb2:dtok', null); Drive.conf = { client: Drive.conf.client, folder: '', folderName: '', files: {}, sync: {} }; Drive.token = null; Drive.save(); for (const b of Object.values(board.assets)) delete b.drive; openDrive(); setSaved('Saved on this device'); toast('Drive disconnected. Your Drive files stay where they are.'); });
+$('#dOff').addEventListener('click', () => { LS.set('bb2:dtok', null); LS.set('bb2:drt', null); Drive.refresh = ''; Drive.conf = { client: Drive.conf.client, folder: '', folderName: '', files: {}, sync: {} }; Drive.token = null; Drive.save(); for (const b of Object.values(board.assets)) delete b.drive; openDrive(); setSaved('Saved on this device'); toast('Drive disconnected. Your Drive files stay where they are.'); });
 
 /* ---------- flash, overlay, dialog ---------- */
 function hide(s) { const el = $(s); el.classList.remove('open'); if (s === '#dlg' || s === '#ov') el.hidden = true; }
@@ -1184,8 +1226,9 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) conn
 addEventListener('online', () => connTick());
 setTimeout(() => connTick(), 4000);
 /* First time on a device: offer Drive sync with one tap (Google's sign-in window needs a tap, so it cannot start by itself). Asked once per device. */
-setTimeout(() => {
+setTimeout(async () => {
   if (Drive.on() || LS.get('bb2:driveAsk') || !Drive.conf.client || navigator.onLine === false) return;
+  await Drive.checkReady();                      // so the Connect tap can open Google's window straight away
   LS.set('bb2:driveAsk', 1);
   banner('Keep your boards in sync with Google Drive?', 'Connect', () => { hide('#banner'); driveConnect(); });
   setTimeout(() => { if ($('#bannerB').textContent === 'Connect') hide('#banner'); }, 30000);
@@ -1193,7 +1236,7 @@ setTimeout(() => {
 
 /* ---------- updates ---------- */
 /* VERSION goes up with every release, together with the cache name in sw.js (bb-vN). */
-const VERSION = 13;
+const VERSION = 14;
 let updateReady = false;
 $('#hverT').textContent = 'Branch Board version ' + VERSION;
 (function updates() {
@@ -1274,7 +1317,8 @@ window.BBApp = {
   show(b || BB.newBoard()); handleShare();
   if (boards.length >= 2 && !sharing) openHome();                 // like Keep: with several boards, open on the boards screen
   if (Drive.on()) {
-    loadScript('https://accounts.google.com/gsi/client').catch(() => {});
+    Drive.checkReady();
+    if (!Drive.refresh) loadScript('https://accounts.google.com/gsi/client').catch(() => {});
     // No question at startup. If the sign-in is still good, sync now. If not, renew it quietly; if the browser needs a tap for that,
     // the first tap anywhere on the page does it (see the pointerdown handler), so you are never asked to "Connect" again.
     if (Drive.live()) driveTick();

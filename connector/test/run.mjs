@@ -171,6 +171,37 @@ console.log('mailbox limits');
   const again = await tool('send_passage', { text: 'after clearing' }); ok(!again.err, 'accepts again once collected');
 }
 
+
+console.log('google sign-in helper');
+{
+  const GCID = 'cid.apps.googleusercontent.com'; const seen = [];
+  const mg = new Miniflare({ modules: true, scriptPath: path.join(here, '../src/index.js'), compatibilityDate: '2025-09-01',
+    durableObjects: { HUB: { className: 'Hub', useSQLite: true } }, bindings: { SECRET, ALLOW_ORIGIN: ORIGIN, GOOGLE_CLIENT_ID: GCID, GOOGLE_SECRET: 'gsec-123' },
+    outboundService: async req => { const body = Object.fromEntries(new URLSearchParams(await req.text())); seen.push({ url: req.url, body });
+      if (body.grant_type === 'authorization_code') return body.code === 'good' ? Response.json({ access_token: 'AT1', expires_in: 3599, refresh_token: 'RT-long-lived-key' }) : Response.json({ error: 'invalid_grant' }, { status: 400 });
+      return body.refresh_token === 'RT-long-lived-key' ? Response.json({ access_token: 'AT2', expires_in: 3599 }) : Response.json({ error: 'invalid_grant' }, { status: 400 }); } });
+  const g = (p, init) => mg.dispatchFetch(B + p, init);
+  eq(await (await g('/google/ready', { headers: { origin: ORIGIN } })).json(), { ready: true }, 'ready when configured');
+  eq(await (await call('/google/ready', { headers: { origin: ORIGIN } })).json(), { ready: false }, 'not ready without the Google secret');
+  eq((await call('/google/refresh', { method: 'POST', headers: { origin: ORIGIN }, body: '{}' })).status, 503, 'refresh refused when not configured');
+  const st = await g('/google/start?s=abcdefghijklmnop1234', { redirect: 'manual' });
+  const loc = new URL(st.headers.get('location'));
+  ok(st.status === 302 && loc.host === 'accounts.google.com' && loc.searchParams.get('access_type') === 'offline' && loc.searchParams.get('prompt') === 'consent' && loc.searchParams.get('client_id') === GCID
+    && loc.searchParams.get('scope') === 'https://www.googleapis.com/auth/drive.file' && loc.searchParams.get('state') === 'abcdefghijklmnop1234' && loc.searchParams.get('redirect_uri') === B + '/google/callback', 'start sends the popup to Google with offline access and only the Drive file scope');
+  eq((await g('/google/start?s=short')).status, 400, 'start refuses a weak state');
+  const cb = await (await g('/google/callback?code=good&state=abcdefghijklmnop1234')).text();
+  ok(cb.includes('RT-long-lived-key') && cb.includes('postMessage') && cb.includes(JSON.stringify(ORIGIN)) && !cb.includes('gsec-123'), 'callback hands tokens only to the app origin and never shows the secret');
+  const sent = seen.find(s => s.body.grant_type === 'authorization_code'); ok(sent && sent.body.client_secret === 'gsec-123' && sent.body.redirect_uri === B + '/google/callback', 'code is swapped using the secret kept in the Worker');
+  const bad = await (await g('/google/callback?code=nope&state=abcdefghijklmnop1234')).text(); ok(bad.includes('invalid_grant') && !bad.includes('AT1'), 'a bad code gives an error page, no tokens');
+  const rf = await g('/google/refresh', { method: 'POST', headers: { origin: ORIGIN, 'content-type': 'application/json' }, body: JSON.stringify({ refresh_token: 'RT-long-lived-key' }) });
+  eq(await rf.json(), { access_token: 'AT2', expires_in: 3599 }, 'refresh gives a fresh hour');
+  ok(rf.headers.get('access-control-allow-origin') === ORIGIN, 'refresh allowed for the app origin');
+  eq((await g('/google/refresh', { method: 'POST', headers: { origin: 'https://evil.example' }, body: JSON.stringify({ refresh_token: 'RT-long-lived-key' }) })).status, 403, 'refresh refused from other sites');
+  eq((await g('/google/refresh', { method: 'POST', headers: { origin: ORIGIN }, body: JSON.stringify({ refresh_token: 'RT-revoked-key-xx' }) })).status, 400, 'a revoked key is reported');
+  eq((await g('/google/refresh', { method: 'POST', headers: { origin: ORIGIN }, body: 'nope' })).status, 400, 'junk body refused');
+  await mg.dispose();
+}
+
 await mf.dispose();
 console.log(`\n${pass} passed, ${fail} failed`);
 if (fail) { console.log(failures.join('\n')); process.exit(1); }

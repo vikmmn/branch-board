@@ -229,12 +229,57 @@ async function mcp(msg, hub) {
 }
 
 /* ---------------- the Worker ---------------- */
+/* ---- Google sign-in helper: lets the app stay signed in to Drive without Google's flashing renewal window ----
+   /google/start     sends the popup to Google (offline access, consent shown once)
+   /google/callback  Google returns here with a code; we swap it for tokens and hand them to the app window
+   /google/refresh   the app trades its long-lived key for a fresh hour of access (plain request, no window)
+   /google/ready     says whether this is set up (needs the GOOGLE_SECRET secret and the GOOGLE_CLIENT_ID variable)
+   Tokens are never stored here: the long-lived key lives on the user's own device. */
+const GSCOPE = 'https://www.googleapis.com/auth/drive.file';
+async function gtoken(env, params) {
+  const r = await fetch('https://oauth2.googleapis.com/token', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID, client_secret: env.GOOGLE_SECRET, ...params }) });
+  let j = {}; try { j = await r.json(); } catch {} return { ok: r.ok, j };
+}
+const page = (msg, script = '') => new Response(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Branch Board</title><body style="font:16px system-ui;padding:2rem"><p>${msg}</p><script>${script}</script>`,
+  { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' } });
+async function google(req, env, url, what, cors, allow) {
+  const ready = !!(env.GOOGLE_SECRET && env.GOOGLE_CLIENT_ID);
+  if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
+  if (what === 'ready' && req.method === 'GET') return json({ ready }, 200, cors);
+  if (!ready) return json({ error: 'not_configured' }, 503, cors);
+  if (what === 'start' && req.method === 'GET') {
+    const s = url.searchParams.get('s') || ''; if (!/^[A-Za-z0-9_-]{16,64}$/.test(s)) return new Response('Bad request', { status: 400 });
+    const q = new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID, redirect_uri: url.origin + '/google/callback', response_type: 'code', scope: GSCOPE, access_type: 'offline', prompt: 'consent', state: s });
+    return new Response(null, { status: 302, headers: { location: 'https://accounts.google.com/o/oauth2/v2/auth?' + q, 'cache-control': 'no-store' } });
+  }
+  if (what === 'callback' && req.method === 'GET') {
+    const code = url.searchParams.get('code'), state = url.searchParams.get('state') || '';
+    const send = m => page(m.error ? 'Sign-in did not finish. You can close this window.' : 'Signed in. You can close this window.',
+      `try{opener.postMessage(${JSON.stringify({ bb: 'google', state, ...m }).replace(/</g, '\\u003c')},${JSON.stringify(allow[0] === '*' ? '*' : allow[0])})}catch(e){}setTimeout(function(){close()},400)`);
+    if (url.searchParams.get('error') || !code || !/^[A-Za-z0-9_-]{16,64}$/.test(state)) return send({ error: url.searchParams.get('error') || 'no_code' });
+    const { ok, j } = await gtoken(env, { code, grant_type: 'authorization_code', redirect_uri: url.origin + '/google/callback' });
+    if (!ok || !j.access_token) return send({ error: j.error || 'exchange_failed' });
+    return send({ access_token: j.access_token, expires_in: j.expires_in || 3600, refresh_token: j.refresh_token || '' });
+  }
+  if (what === 'refresh' && req.method === 'POST') {
+    if (!cors['access-control-allow-origin']) return json({ error: 'origin' }, 403, cors);
+    let b; try { b = await req.json(); } catch { return json({ error: 'bad_request' }, 400, cors); }
+    if (typeof b.refresh_token !== 'string' || b.refresh_token.length < 10 || b.refresh_token.length > 2048) return json({ error: 'bad_request' }, 400, cors);
+    const { ok, j } = await gtoken(env, { refresh_token: b.refresh_token, grant_type: 'refresh_token' });
+    if (!ok || !j.access_token) return json({ error: j.error || 'refresh_failed' }, 400, cors);
+    return json({ access_token: j.access_token, expires_in: j.expires_in || 3600 }, 200, cors);
+  }
+  return new Response('Not found', { status: 404 });
+}
+
 export default {
   async fetch(req, env) {
     const url = new URL(req.url), seg = url.pathname.split('/').filter(Boolean);
     const origin = req.headers.get('origin') || '', allow = String(env.ALLOW_ORIGIN || 'https://vikmmn.github.io').split(',').map(s => s.trim());
     const cors = origin && (allow.includes('*') || allow.includes(origin)) ? { 'access-control-allow-origin': origin, vary: 'origin', 'access-control-allow-methods': 'GET, POST, PUT, DELETE, OPTIONS', 'access-control-allow-headers': 'content-type', 'access-control-max-age': '86400' } : {};
     if (!seg.length) return new Response('Branch Board connector is running.', { headers: { 'content-type': 'text/plain' } });
+    if (seg[0] === 'google') return google(req, env, url, seg[1], cors, allow);
     if (!['mcp', 'api'].includes(seg[0])) return new Response('Not found', { status: 404 });
     if (!env.SECRET || String(env.SECRET).length < 16) return new Response('Set the SECRET variable (at least 16 characters) in the Worker settings.', { status: 503 });
     if (!same(seg[1] || '', env.SECRET)) return new Response('Not found', { status: 404 });
