@@ -1,0 +1,10 @@
+{
+  // Branch Board connector: a small remote MCP server for Claude plus a mailbox API for the app.
+  "name": "branch-board-connector",
+  "main": "src/index.js",
+  "compatibility_date": "2025-09-01",
+  "durable_objects": { "bindings": [{ "name": "HUB", "class_name": "Hub" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Hub"] }],
+  "vars": { "ALLOW_ORIGIN": "https://vikmmn.github.io" }
+  // SECRET is NOT stored here. Set it in the Cloudflare dashboard: Worker > Settings > Variables and Secrets.
+}

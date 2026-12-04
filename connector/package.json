@@ -1,0 +1,8 @@
+{
+  "name": "branch-board-connector",
+  "private": true,
+  "type": "module",
+  "version": "1.0.0",
+  "scripts": { "test": "node test/run.mjs" },
+  "devDependencies": { "miniflare": "^4.0.0" }
+}
