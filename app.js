@@ -418,9 +418,54 @@ $('#send').addEventListener('click', () => {
   const ids = ls.map(text => { const id = BB.rid(); board.nodes[id] = { id, t: 'q', p: pid, x: 0, y: 0, text, quote, status: 'waiting', mode: fu ? 'followup' : 'full', sent: sentFor(text) }; return id; });
   comp = null; closeSheet(); ta.value = ''; sel = null;
   render(); BB.place(board, pid, ids, hh, O); render(); ensureVisible(pid ? [pid, ...ids] : ids);
-  if (ids.length === 1) copyPrompt(ids[0]); else toast(`Added ${ids.length} questions. Copy each prompt from its card.`);
+  if (Ask.auto() && Ask.key()) ids.reduce((p, id) => p.then(() => askClaude(id)), Promise.resolve());
+  else if (ids.length === 1) copyPrompt(ids[0]); else toast(`Added ${ids.length} questions. Copy each prompt from its card.`);
   saveSoon();
 });
+
+
+/* ---------- Ask Claude here (direct API) ---------- */
+const Ask = { key: () => LS.get('bb2:akey') || '', model: () => LS.get('bb2:amodel') || 'claude-sonnet-5-5', auto: () => !!LS.get('bb2:aauto'), busy: new Set() };
+function addReplyCards(qid, text) {
+  const specs = BB.split(text, { lexer }); if (!specs.length || !board.nodes[qid]) return 0;
+  const q = board.nodes[qid]; q.status = 'answered'; bump(q);
+  const ids = specs.slice(0, 60).map((s, i) => { const id = BB.rid(); board.nodes[id] = { id, t: 'card', p: qid, x: 0, y: 0, kind: s.kind, title: String(s.title || '').slice(0, 200), content: s.content || '', lang: s.lang || '', next: (s.next || []).slice(0, 4), c: i % 4 }; return id; });
+  render(); BB.place(board, qid, ids, hh, O); render(); ensureVisible([qid, ...ids]); saveSoon(); return ids.length;
+}
+async function askClaude(qid) {
+  const q = board.nodes[qid]; if (!q || Ask.busy.has(qid)) return;
+  if (!Ask.key()) { openKey(); return; }
+  const mode = q.mode; q.mode = 'full'; const { text, attach } = BB.buildPrompt(board, qid); q.mode = mode;   // no earlier chat exists over the API, so always the full prompt
+  Ask.busy.add(qid); q.status = 'waiting'; render(); toast(attach.length ? 'Asking Claude (attached images and files are not sent this way)…' : 'Asking Claude…');
+  const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 170000);
+  try {
+    const r = await fetch('https://api.anthropic.com/v1/messages', { method: 'POST', signal: ctl.signal,
+      headers: { 'content-type': 'application/json', 'x-api-key': Ask.key(), 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' },
+      body: JSON.stringify({ model: Ask.model(), max_tokens: 4096, messages: [{ role: 'user', content: text }] }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) { const m = (j.error && j.error.message) || ''; throw new Error(r.status === 401 ? 'The API key was not accepted. Check it in More, Ask Claude here.' : r.status === 429 || r.status === 529 ? 'Claude is busy or the limit was reached. Try again in a minute.' : r.status === 400 && /credit|balance/i.test(m) ? 'The API account has no credit left.' : 'Claude could not answer (' + r.status + ').'); }
+    const reply = (j.content || []).filter(b => b.type === 'text').map(b => b.text).join('\n').trim();
+    const n = addReplyCards(qid, reply);
+    if (!n) throw new Error('Claude sent an empty reply.');
+    const qq = board.nodes[qid]; if (qq) { qq.sent = { app: 'Claude (here)', level: '', model: Ask.model(), effort: '', chat: '' }; bump(qq); render(); saveSoon(); }
+    toast(`Claude answered with ${n} card${n > 1 ? 's' : ''}.`);
+  } catch (e) { toast(e.name === 'AbortError' ? 'Claude took too long. Try again.' : (e.message && !/fetch|network/i.test(e.message) ? e.message : 'Could not reach Claude. Check the connection.')); }
+  finally { clearTimeout(t); Ask.busy.delete(qid); if (board.nodes[qid] && board.nodes[qid].status === 'waiting') render(); }
+}
+function openKey() {
+  $('#kIn').value = ''; $('#kIn').placeholder = Ask.key() ? 'A key is saved. Paste a new one to replace it.' : 'sk-ant-...';
+  $('#kModel').value = Ask.model(); $('#kAuto').checked = Ask.auto(); $('#kOff').hidden = !Ask.key();
+  $('#kStatus').textContent = Ask.key() ? 'On. The Ask Claude here button works in the prompt sheet.' : 'Off. Add a key to turn it on.';
+  closePanels(); openSheet('#ks');
+}
+$('#keyB').addEventListener('click', openKey);
+$('#kGo').addEventListener('click', () => {
+  const v = $('#kIn').value.trim(); if (v && !/^sk-ant-[\w-]{20,}$/.test(v)) { toast('That does not look like an Anthropic key (it starts with sk-ant-).'); return; }
+  if (v) LS.set('bb2:akey', v); LS.set('bb2:amodel', $('#kModel').value); LS.set('bb2:aauto', $('#kAuto').checked && !!Ask.key());
+  closeSheet(); toast(Ask.key() ? 'Saved. Ask Claude here is on.' : 'Add a key first.');
+});
+$('#kOff').addEventListener('click', () => { try { localStorage.removeItem('bb2:akey'); localStorage.removeItem('bb2:aauto'); } catch (e) {} closeSheet(); toast('Key removed from this device.'); });
+$('#psAsk').addEventListener('click', () => { const id = promptId; closeSheet(); askClaude(id); });
 
 /* Prompt */
 function copyPrompt(id) {
@@ -1236,7 +1281,7 @@ setTimeout(async () => {
 
 /* ---------- updates ---------- */
 /* VERSION goes up with every release, together with the cache name in sw.js (bb-vN). */
-const VERSION = 14;
+const VERSION = 15;
 let updateReady = false;
 $('#hverT').textContent = 'Branch Board version ' + VERSION;
 (function updates() {

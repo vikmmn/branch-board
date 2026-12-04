@@ -37,6 +37,7 @@
   <button class="row" id="importB">Import a board file</button>
   <button class="row" id="copyB">Copy board as JSON</button>
   <button class="row" id="appsB">AI apps and models</button>
+  <button class="row" id="keyB">Ask Claude here (API key)</button>
   <button class="row" id="driveB">Google Drive sync</button>
   <button class="row" id="connB">Claude connector</button>
   <button class="row" id="installB" hidden>Install app</button>
@@ -110,7 +111,7 @@
   <div class="cx" id="psRec"></div>
   <div class="seg" id="psMode"><span>Send</span><button data-v="full">Full prompt</button><button data-v="followup">Follow-up only</button></div>
   <textarea id="psT" readonly></textarea>
-  <div class="send"><button class="primary" id="psCopy">Copy prompt</button><button class="ghost" id="psShare" hidden>Share</button><button class="ghost" id="psPaste">Paste reply</button></div>
+  <div class="send"><button class="primary" id="psCopy">Copy prompt</button><button class="ghost" id="psShare" hidden>Share</button><button class="ghost" id="psAsk">Ask Claude here</button><button class="ghost" id="psPaste">Paste reply</button></div>
   <div id="psAtt"></div>
 </section>
 
@@ -140,6 +141,16 @@
 </section>
 
 <!-- Claude connector -->
+<section class="sheet" id="ks" aria-label="Ask Claude here">
+  <div class="shead"><div class="from"><b>Ask Claude here</b></div><button class="ghost" data-close>Close</button></div>
+  <p class="cx" id="kStatus"></p>
+  <div class="field"><label for="kIn">Anthropic API key <small>(starts with sk-ant-, from console.anthropic.com)</small></label><input id="kIn" type="password" autocomplete="off" placeholder="sk-ant-..."></div>
+  <div class="field"><label for="kModel">Claude to use</label><select id="kModel"><option value="claude-haiku-5-5">Fast (Haiku)</option><option value="claude-sonnet-5-5">Balanced (Sonnet)</option><option value="claude-opus-5-5">Strongest (Opus)</option></select></div>
+  <label class="cx"><input type="checkbox" id="kAuto"> Answer new questions automatically when I add them</label>
+  <p class="cx">Your question goes straight from this device to Claude and the reply comes back as cards under it. The key is kept only on this device and is used only to reach Anthropic. This is paid per use on the API, separate from your Claude plan.</p>
+  <div class="send"><button class="primary" id="kGo">Save</button><button class="ghost" id="kOff" hidden>Remove key</button></div>
+</section>
+
 <section class="sheet" id="cs" aria-label="Claude connector">
   <div class="shead"><div class="from"><b>Claude connector</b></div><button class="ghost" data-close>Close</button></div>
   <p class="cx" id="cStatus"></p>
