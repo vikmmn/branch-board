@@ -8,13 +8,21 @@ const rid = () => Math.random().toString(36).slice(2, 10);
 const okId = s => typeof s === 'string' && /^[a-z0-9]{4,24}$/.test(s);
 const str = (v, n) => String(v == null ? '' : v).slice(0, n);
 const trimS = (s, n) => { s = String(s || ''); return s.length > n ? s.slice(0, n) + '…' : s; };
-const KINDS = ['text', 'table', 'code', 'math', 'diagram', 'data', 'app', 'image', 'audio', 'video', 'pdf', 'file'];
+const KINDS = ['text', 'table', 'code', 'math', 'diagram', 'data', 'app', 'image', 'audio', 'video', 'pdf', 'file', 'link'];
 const LEVELS = ['fast', 'strong', 'strongest'], EFFORTS = ['low', 'medium', 'high'];
-const LABEL = { text: 'Note', table: 'Table', code: 'Code', math: 'Equation', diagram: 'Diagram', data: 'Data', app: 'App', image: 'Image', audio: 'Audio', video: 'Video', pdf: 'PDF', file: 'File' };
+const LABEL = { text: 'Note', table: 'Table', code: 'Code', math: 'Equation', diagram: 'Diagram', data: 'Data', app: 'App', image: 'Image', audio: 'Audio', video: 'Video', pdf: 'PDF', file: 'File', link: 'Link' };
 Object.assign(BB, { rid, okId, KINDS, LEVELS, EFFORTS, LABEL, trimS });
 
 /* ---------- board model ---------- */
-BB.newBoard = title => ({ id: rid(), title: title || 'Untitled board', nodes: {}, links: [], assets: {}, view: { x: 40, y: 120, k: 1 }, updated: 0 });
+/* Sync bookkeeping, all additive so older readers just ignore it:
+   node.u   when this card last changed (ms)
+   dead     {cardId: ms}   cards deleted, so a deletion can travel between devices
+   lu       {"a|b": ms}    when a dotted link was added
+   ldead    {"a|b": ms}    when a dotted link was removed
+   tu       when the board title last changed */
+BB.newBoard = title => ({ id: rid(), title: title || 'Untitled board', nodes: {}, links: [], assets: {}, view: { x: 40, y: 120, k: 1 }, updated: 0, dead: {}, ldead: {}, lu: {}, tu: 0 });
+const LINKKEY = /^[a-z0-9]{4,24}\|[a-z0-9]{4,24}$/;
+const tsMap = (o, ok) => { const out = {}; if (o && typeof o === 'object') for (const k of Object.keys(o)) { const v = +o[k]; if (ok(k) && v > 0 && isFinite(v)) out[k] = v; } return out; };
 
 /* Accepts v2 boards, v1 Branch Board JSON and stored copies; returns a safe board.
    opt: {id, title, updated, newId, remapAssets}. Old→new asset ids land on b._amap. */
@@ -23,6 +31,7 @@ BB.clean = function (raw, opt = {}) {
   const b = BB.newBoard(str(opt.title || src.title || 'Untitled board', 80));
   if (okId(opt.id)) b.id = opt.id; else if (okId(src.id) && !opt.newId) b.id = src.id;
   b.updated = +opt.updated || +src.updated || 0;
+  if (!opt.newId) { b.dead = tsMap(src.dead, okId); b.ldead = tsMap(src.ldead, k => LINKKEY.test(k)); b.lu = tsMap(src.lu, k => LINKKEY.test(k)); b.tu = +src.tu || 0; }
   const amap = {};
   const assets = Array.isArray(src.assets) ? src.assets : Object.values(src.assets || {});
   for (const a of assets) {
@@ -36,7 +45,7 @@ BB.clean = function (raw, opt = {}) {
   for (const n of list) if (n && typeof n.id === 'string') map[n.id] = okId(n.id) && !opt.newId ? n.id : rid();
   for (const n of list) {
     if (!n || !map[n.id]) continue;
-    const id = map[n.id], base = { id, p: map[n.p] || null, x: +n.x || 0, y: +n.y || 0 };
+    const id = map[n.id], base = { id, p: map[n.p] || null, x: +n.x || 0, y: +n.y || 0, u: +n.u || b.updated, ut: +n.ut || +n.u || b.updated };
     if (n.t === 't') { b.nodes[id] = { ...base, t: 't', text: str(n.text, 8000) }; continue; }
     if (n.t === 'q') {
       const s = n.sent && typeof n.sent === 'object' ? n.sent : {};
@@ -61,8 +70,118 @@ BB.clean = function (raw, opt = {}) {
 BB.toJSON = b => ({
   format: 'branch-board/2', id: b.id, title: b.title, updated: b.updated,
   nodes: Object.values(b.nodes).map(n => { const o = { ...n }; delete o._v; if (o.t === 'card') o.text = o.content; return o; }),
-  links: b.links, assets: Object.values(b.assets), view: b.view
+  links: b.links, assets: Object.values(b.assets), view: b.view,
+  dead: b.dead || {}, ldead: b.ldead || {}, lu: b.lu || {}, tu: b.tu || 0
 });
+
+/* ---------- sync: change stamps and card-by-card merge ---------- */
+const hash = s => { let h1 = 0xdeadbeef, h2 = 0x41c6ce57; for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); h1 = Math.imul(h1 ^ c, 2654435761); h2 = Math.imul(h2 ^ c, 1597334677); } h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909); h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909); return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36); };
+// A card's fingerprint ignores its change stamp and screen cache, and the order its fields were written in.
+const canon = (k, v) => k === '_v' || k === 'u' || k === 'ut' ? undefined : (v && typeof v === 'object' && !Array.isArray(v) ? Object.keys(v).sort().reduce((o, x) => (o[x] = v[x], o), {}) : v);
+const sigOf = n => hash(JSON.stringify(n, canon));
+const lk = (a, c) => a < c ? a + '|' + c : c + '|' + a;
+const linkKeys = b => (b.links || []).map(([x, y]) => lk(x, y));
+const DAY = 864e5;
+// The words of a card (as opposed to where it sits): what two devices can genuinely disagree about.
+const textKey = n => n.t === 'card' ? [n.kind, n.title, n.content, n.lang || ''].join('\u0001') : [n.text, n.quote || ''].join('\u0001');
+const TEXTF = { card: ['kind', 'title', 'content', 'lang'], q: ['text', 'quote'], t: ['text'] };
+Object.assign(BB, { sigOf, lk });
+
+/* What the board looked like when it was last saved, so the next save can tell what changed. */
+BB.snap = b => {
+  const s = { n: {}, x: {}, l: {}, t: b ? b.title : '' };
+  if (b) { for (const n of Object.values(b.nodes)) { s.n[n.id] = sigOf(n); s.x[n.id] = hash(textKey(n)); } for (const [x, y] of b.links) s.l[lk(x, y)] = 1; }
+  return s;
+};
+/* Compare the board with its snapshot: stamp changed cards with `now`, record deletions.
+   Updates both the board and the snapshot. Returns true if anything real changed. */
+BB.stamp = function (b, prev, now) {
+  let changed = false;
+  b.dead = b.dead || {}; b.ldead = b.ldead || {}; b.lu = b.lu || {};
+  for (const n of Object.values(b.nodes)) {
+    const s = sigOf(n);
+    if (prev.n[n.id] !== s) {
+      n.u = now; prev.n[n.id] = s; delete b.dead[n.id]; changed = true;
+      const x = hash(textKey(n)); if (prev.x[n.id] !== x) { n.ut = now; prev.x[n.id] = x; }
+    }
+  }
+  for (const id of Object.keys(prev.n)) if (!b.nodes[id]) { b.dead[id] = now; delete prev.n[id]; delete prev.x[id]; changed = true; }
+  const cur = {};
+  for (const [x, y] of b.links) { const k = lk(x, y); cur[k] = 1; if (!prev.l[k]) { b.lu[k] = now; delete b.ldead[k]; changed = true; } }
+  for (const k of Object.keys(prev.l)) if (!cur[k]) { b.ldead[k] = now; delete b.lu[k]; changed = true; }
+  prev.l = cur;
+  if (prev.t !== b.title) { b.tu = now; prev.t = b.title; changed = true; }
+  return changed;
+};
+/* One short string that is the same for two boards exactly when they hold the same cards, links and deletions. */
+BB.digest = b => {
+  const p = [b.title, b.tu || 0];
+  for (const id of Object.keys(b.nodes).sort()) p.push('n' + id + ':' + (b.nodes[id].u || 0) + ':' + (b.nodes[id].ut || 0) + ':' + sigOf(b.nodes[id]));
+  p.push('l' + linkKeys(b).sort().join(','));
+  for (const m of ['dead', 'ldead', 'lu']) p.push(m + Object.keys(b[m] || {}).sort().map(k => k + ':' + b[m][k]).join(','));
+  return hash(p.join('\n'));
+};
+function conflictCopy(n, now) {
+  const c = { ...n, id: rid(), u: now, x: (+n.x || 0) + 24, y: (+n.y || 0) + 24 };
+  if (n.t === 'card') c.title = str('Conflict copy: ' + (n.title || LABEL[n.kind] || 'Note'), 200);
+  else c.text = str('[Conflict copy] ' + n.text, n.t === 'q' ? 4000 : 8000);
+  return c;
+}
+/* Merge two copies of one board, card by card.
+   L is this device, R is what Drive holds, `base` is the board's `updated` as of the last time they agreed.
+   - A card on both sides: the newer change wins. If BOTH sides changed its words since `base`, the newer
+     stays and the older is kept next to it as a "Conflict copy".
+   - A card on one side only: kept, unless the other side deleted it after that card last changed.
+   - Dotted links work the same way (added or removed, newest action wins).
+   Returns {board, conflicts, localAhead (Drive is missing something), localChanged (this device is missing something)}. */
+BB.merge = function (L, R, base, now) {
+  now = now || Date.now(); base = +base || 0;
+  const Ld = L.dead || {}, Rd = R.dead || {}, nodes = {}, dead = {}; let conflicts = 0;
+  const keep = t => now - t < 90 * DAY;
+  const ids = new Set([...Object.keys(L.nodes), ...Object.keys(R.nodes), ...Object.keys(Ld), ...Object.keys(Rd)]);
+  for (const id of ids) {
+    const a = L.nodes[id], c = R.nodes[id], da = Ld[id] || 0, dc = Rd[id] || 0;
+    if (a && c) {
+      // Position and settings: the newer change wins. Words: the newer wording wins, tracked separately,
+      // so one device moving a card never undoes the other device's edit of its text.
+      const au = a.u || 0, cu = c.u || 0, aWins = au > cu || (au === cu && sigOf(a) >= sigOf(c)), win = aWins ? a : c;
+      const at = a.ut || au, ct = c.ut || cu, aWords = at > ct || (at === ct && aWins), wWin = aWords ? a : c, wLose = aWords ? c : a;
+      let node = win;
+      if (textKey(a) !== textKey(c)) {
+        if (wWin !== win) { node = { ...win }; for (const f of TEXTF[win.t] || []) node[f] = wWin[f]; }
+        if (at > base && ct > base) { const cp = conflictCopy(wLose, now); nodes[cp.id] = cp; conflicts++; }
+      }
+      if (node === win) node = { ...win };
+      node.ut = Math.max(at, ct);
+      nodes[id] = node;
+    } else if (a || c) {
+      const n = a || c, t = a ? dc : da;
+      if (t > (n.u || 0)) { if (keep(t)) dead[id] = t; } else nodes[id] = n;
+    } else { const t = Math.max(da, dc); if (t && keep(t)) dead[id] = t; }
+  }
+  // A card whose parent is gone (deleted on the other device) becomes a top-level card instead of vanishing.
+  for (const n of Object.values(nodes)) if (n.p && !nodes[n.p]) n.p = null;
+  for (const n of Object.values(nodes)) { let x = n, g = 0; while (x && x.p && g++ < 600) x = nodes[x.p]; if (g >= 600) n.p = null; }
+  // Links
+  const Ll = new Set(linkKeys(L)), Rl = new Set(linkKeys(R)), Llu = L.lu || {}, Rlu = R.lu || {}, Lld = L.ldead || {}, Rld = R.ldead || {}, pair = {};
+  for (const [x, y] of [...(R.links || []), ...(L.links || [])]) pair[lk(x, y)] = [x, y];
+  const links = [], lu = {}, ldead = {};
+  for (const k of new Set([...Ll, ...Rl, ...Object.keys(Lld), ...Object.keys(Rld)])) {
+    const exp = Math.max(Ll.has(k) ? (Llu[k] || 0) : 0, Rl.has(k) ? (Rlu[k] || 0) : 0);   // stamps that really exist
+    const addT = Math.max(exp, Ll.has(k) && !Llu[k] ? (L.updated || 1) : 0, Rl.has(k) && !Rlu[k] ? (R.updated || 1) : 0), remT = Math.max(Lld[k] || 0, Rld[k] || 0);
+    if (addT > remT) { const [x, y] = pair[k] || k.split('|'); if (nodes[x] && nodes[y]) { links.push([x, y]); if (exp) lu[k] = exp; } }
+    else if (remT && keep(remT)) ldead[k] = remT;
+  }
+  const assets = {};
+  for (const id of new Set([...Object.keys(L.assets || {}), ...Object.keys(R.assets || {})])) {
+    const a = (L.assets || {})[id], c = (R.assets || {})[id], d = (a && a.drive) || (c && c.drive);
+    assets[id] = { ...(c || {}), ...(a || {}) }; if (d) assets[id].drive = d;
+  }
+  const ta = L.tu || 0, tc = R.tu || 0, out = BB.newBoard(tc > ta ? R.title : L.title);
+  Object.assign(out, { id: L.id, nodes, links, assets, dead, ldead, lu, tu: Math.max(ta, tc), view: L.view, updated: Math.max(L.updated || 0, R.updated || 0, conflicts ? now : 0) });
+  const dm = BB.digest(out);
+  return { board: out, conflicts, localAhead: dm !== BB.digest(R), localChanged: dm !== BB.digest(L) };
+};
 
 /* ---------- tree helpers ---------- */
 BB.children = (b, id) => Object.values(b.nodes).filter(n => n.p === id).sort((a, c) => a.y - c.y);
@@ -208,7 +327,8 @@ const needsAttach = (b, n) => n.t === 'card' && (!!(n.asset && b.assets[n.asset]
 function cardText(b, n) {
   const t = n.title ? `"${str(n.title, 80)}"` : '', a = n.asset && b.assets[n.asset], c = n.content || '';
   switch (n.kind) {
-    case 'text': return `Note ${t}: ${trimS(c, 1500)}`;
+    case 'text': return `${n.lang === 'passage' ? 'Passage' : 'Note'} ${t}: ${trimS(c, 1500)}`;
+    case 'link': return `Link to a chat in ${n.lang || 'an AI app'}${t ? ' titled ' + t : ''}`;
     case 'table': return `Table ${t}:\n${c.split('\n').slice(0, 52).join('\n')}`;
     case 'code': case 'data': case 'app': return `${LABEL[n.kind]} ${t}:\n\`\`\`${n.lang || ''}\n${trimS(c, n.kind === 'code' ? 3000 : 1500)}\n\`\`\``;
     case 'math': return `Equation ${t}: $$${trimS(c, 600)}$$`;
@@ -244,11 +364,42 @@ BB.buildPrompt = function (b, qid) {
   return { text, attach };
 };
 
+/* ---------- chat links and shared items ---------- */
+/* A usable web address (http or https only), or '' if the text is not one. Adds https:// to a bare domain. */
+BB.cleanUrl = s => {
+  s = String(s || '').trim(); if (!s) return '';
+  if (!/^[a-z][a-z0-9+.-]*:/i.test(s)) { if (/^[\w-]+(\.[\w-]+)+([/?#]|$)/.test(s)) s = 'https://' + s; else return ''; }
+  try { const u = new URL(s); return /^https?:$/.test(u.protocol) ? u.href.slice(0, 2000) : ''; } catch (e) { return ''; }
+};
+const APP_HOSTS = [[/(^|\.)claude\.ai$/, 'Claude'], [/(^|\.)(chatgpt|openai)\.com$/, 'ChatGPT'], [/^(gemini|bard)\.google\.com$|^g\.co$/, 'Gemini'], [/^notebooklm\.google\.com$/, 'NotebookLM'], [/(^|\.)deepseek\.com$/, 'DeepSeek'],
+  [/(^|\.)perplexity\.ai$/, 'Perplexity'], [/(^|\.)grok\.com$/, 'Grok'], [/(^|\.)copilot\.microsoft\.com$/, 'Copilot'], [/(^|\.)mistral\.ai$/, 'Mistral'], [/(^|\.)poe\.com$/, 'Poe'], [/(^|\.)meta\.ai$/, 'Meta AI']];
+/* Which AI app a chat address belongs to; for an app we don't know, a tidy version of its site name. */
+BB.appFromUrl = s => {
+  const u = BB.cleanUrl(s); if (!u) return '';
+  const h = new URL(u).hostname.replace(/^www\./, '');
+  for (const [re, n] of APP_HOSTS) if (re.test(h)) return n;
+  const p = h.split('.'), base = p.length > 1 ? p[p.length - 2] : p[0];
+  return base ? base[0].toUpperCase() + base.slice(1) : '';
+};
+/* What Android's Share menu hands over (title, text, url) → {title, text, url}. Many apps put the address inside
+   the text, so a web address is pulled out of the text and the rest is the passage. */
+BB.parseShare = (o = {}) => {
+  const title = String(o.title || '').trim(); let text = String(o.text || '').trim(), raw = String(o.url || '').trim(), url = BB.cleanUrl(raw);
+  if (!url) {
+    const m = text.match(/https?:\/\/[^\s<>"')\]]+/gi);
+    if (m) { raw = m[m.length - 1].replace(/[.,;:!?]+$/, ''); url = BB.cleanUrl(raw); if (!url) raw = ''; }
+  }
+  if (url && raw && text.includes(raw)) text = text.replace(raw, '').replace(/[ \t]+$/gm, '').replace(/\n{3,}/g, '\n\n').trim();
+  return { title: title === text || title === url || title === raw ? '' : title, text, url };
+};
+
 /* ---------- recommender ---------- */
 BB.DEFAULT_APPS = [
   { name: 'Claude', on: true, models: ['Haiku', 'Sonnet', 'Opus'], images: false },
   { name: 'ChatGPT', on: true, models: ['Instant', 'Thinking', 'Thinking (longer)'], images: true },
-  { name: 'Gemini', on: false, models: ['Flash', 'Pro', 'Deep Think'], images: true }
+  { name: 'Gemini', on: false, models: ['Flash', 'Pro', 'Deep Think'], images: true },
+  { name: 'DeepSeek', on: false, models: ['Default', 'Default', 'DeepThink'], images: false },
+  { name: 'Perplexity', on: false, models: ['Auto', 'Pro search', 'Deep research'], images: false }
 ];
 BB.route = t => {
   t = String(t || ''); const w = t.trim().split(/\s+/).filter(Boolean).length;

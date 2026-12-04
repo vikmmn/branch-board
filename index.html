@@ -48,7 +48,7 @@
 <div class="flash" id="toast"><span id="toastT"></span><button id="toastB">Undo</button></div>
 <button id="selB" hidden>Branch from selection</button>
 
-<div class="fabs"><button class="fab" id="newQ">New question</button><button class="fab alt" id="newT">Add thought</button></div>
+<div class="fabs"><button class="fab" id="newQ">New question</button><button class="fab alt" id="newT">Add thought</button><button class="fab alt" id="newL">Chat link</button></div>
 <div class="pill zoom"><button id="zOut" aria-label="Zoom out">−</button><button id="zl" aria-label="Reset zoom">100%</button><button id="zIn" aria-label="Zoom in">+</button></div>
 
 <!-- Ask -->
@@ -75,6 +75,25 @@
   <ul class="files" id="pfiles"></ul>
   <div class="cx" id="pprev"></div>
   <div class="send"><button class="primary" id="pdone">Add cards</button></div>
+</section>
+
+<!-- Chat link -->
+<section class="sheet" id="lk" aria-label="Chat link">
+  <div class="shead"><div class="from" id="lkH"><b>Link to a chat</b></div><button class="ghost" data-close>Close</button></div>
+  <p class="cx" id="lkNote">Keep a chat from any AI app on the board. Tap the card to open the chat there, and paste passages from it back as branches.</p>
+  <div class="field"><label for="lkUrl">Chat address <small>(the link to the chat, from the app's Share or address bar)</small></label><input id="lkUrl" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://chatgpt.com/c/…"></div>
+  <div class="field"><label for="lkTitle">Name <small>(optional)</small></label><input id="lkTitle" maxlength="200" placeholder="e.g. Ikigai thread"></div>
+  <div class="field"><label for="lkApp">App</label><input id="lkApp" list="lkApps" maxlength="40" placeholder="Filled in from the address"><datalist id="lkApps"></datalist></div>
+  <label class="check" id="lkUnderRow" hidden><input type="checkbox" id="lkUnder"> <span id="lkUnderT"></span></label>
+  <div class="send"><button class="primary" id="lkSave">Add link card</button><button class="ghost" id="lkPaste" hidden>Paste address</button></div>
+</section>
+
+<!-- Shared from another app -->
+<section class="sheet" id="sh" aria-label="Shared to Branch Board">
+  <div class="shead"><div class="from" id="shH"><b>Shared to Branch Board</b></div><button class="ghost" data-close>Close</button></div>
+  <blockquote class="quote" id="shQ"></blockquote>
+  <div class="field" id="shToF"><label for="shTo">Put it as a branch under</label><select id="shTo"></select></div>
+  <div class="send"><button class="primary" id="shAdd">Add as a branch</button><button class="ghost" id="shLink">Add as a chat link</button></div>
 </section>
 
 <!-- Prompt -->

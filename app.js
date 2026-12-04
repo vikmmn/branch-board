@@ -19,6 +19,11 @@ const H = {}, els = new Map(), urls = new Map(), longs = new Set(), opened = new
 const prefs = Object.assign({ apps: BB.DEFAULT_APPS, app: '', level: 'auto', effort: 'auto' }, LS.get('bb2:prefs') || {});
 if (!Array.isArray(prefs.apps) || !prefs.apps.length) prefs.apps = BB.DEFAULT_APPS;
 const savePrefs = () => LS.set('bb2:prefs', prefs);
+{ // New default apps are offered once to people whose list was saved by an earlier version (switched off until they turn them on).
+  const offered = new Set(prefs.offered || ['Claude', 'ChatGPT', 'Gemini']), have = new Set(prefs.apps.map(a => a.name));
+  for (const d of BB.DEFAULT_APPS) if (!offered.has(d.name) && !have.has(d.name)) prefs.apps = [...prefs.apps, { ...d, models: [...d.models] }];
+  prefs.offered = BB.DEFAULT_APPS.map(d => d.name); if (LS.get('bb2:prefs')) savePrefs();
+}
 const bump = n => { n._v = (n._v || 0) + 1; };
 const hh = id => H[id] || 140;
 const size = b => !b ? '' : b < 1024 ? b + ' B' : b < 1048576 ? (b / 1024).toFixed(0) + ' KB' : (b / 1048576).toFixed(1) + ' MB';
@@ -48,17 +53,20 @@ const Store = {
   async getAsset(id) { return this.db ? this.tx('assets', 'readonly', s => s.get(id)) : this.mem.assets.get(id); },
   async delAssets(ids) { for (const id of ids) { if (this.db) await this.tx('assets', 'readwrite', s => s.delete(id)); else this.mem.assets.delete(id); } }
 };
-const serial = b => JSON.parse(JSON.stringify({ id: b.id, title: b.title, nodes: b.nodes, links: b.links, assets: b.assets, view: b.view, updated: b.updated }, (k, v) => k === '_v' ? undefined : v));
-let saveT = 0, chain = Promise.resolve();
+const serial = b => JSON.parse(JSON.stringify({ id: b.id, title: b.title, nodes: b.nodes, links: b.links, assets: b.assets, view: b.view, updated: b.updated, dead: b.dead, ldead: b.ldead, lu: b.lu, tu: b.tu }, (k, v) => k === '_v' ? undefined : v));
+let saveT = 0, chain = Promise.resolve(), sigs = BB.snap(null), driveWanted = false;
 function setSaved(t) { $('#saved').textContent = t; $('#saved2').textContent = t; }
-function saveSoon() { board.updated = Date.now(); clearTimeout(saveT); setSaved('Saving…'); saveT = setTimeout(saveNow, 600); }
+function saveSoon() { clearTimeout(saveT); setSaved('Saving…'); saveT = setTimeout(saveNow, 600); }
+/* Work out what really changed since the last save (cards, links, title) and stamp it.
+   Panning and zooming are saved on this device but are not edits, so they never go to Drive. */
+function stampNow() { const now = Math.max(Date.now(), (board.updated || 0) + 1); /* always moves forward, even within one millisecond */ if (!BB.stamp(board, sigs, now)) return false; board.updated = now; driveWanted = true; return true; }
 function saveNow() {
-  clearTimeout(saveT); saveT = 0; if (!board.updated) return;
+  clearTimeout(saveT); saveT = 0; stampNow(); if (!board.updated) return;
   const snap = serial(board); LS.set('bb2:last', board.id);
   const i = boards.findIndex(x => x.id === snap.id), e = { id: snap.id, title: snap.title, updated: snap.updated };
   if (i >= 0) boards[i] = e; else boards.unshift(e); boards.sort((a, c) => c.updated - a.updated);
   chain = chain.then(() => Store.put(snap)).then(() => setSaved(Store.db ? 'Saved on this device' : 'Not saved: storage is off in this view')).catch(() => setSaved('Could not save'));
-  if (Drive.on()) driveSoon();
+  if (Drive.on() && driveWanted) { driveWanted = false; driveSoon(); }
 }
 async function getAsset(id) {
   let r = await Store.getAsset(id);
@@ -89,6 +97,12 @@ function loadScript(src) { return loaded[src] || (loaded[src] = new Promise((res
 
 /* ---------- cards ---------- */
 function fileLine(n) { const a = board.assets[n.asset] || {}; return `<div class="file"><div><b>${esc(a.name || n.title || 'File')}</b><span>${esc(typeName(a.mime))}${a.size ? ' · ' + size(a.size) : ''}</span></div>${n.asset ? '<button class="mini" data-act="save">Save</button>' : ''}</div>`; }
+function linkBody(n) {
+  const u = BB.cleanUrl(n.content), host = u ? new URL(u).hostname.replace(/^www\./, '') : '';
+  return `<div class="lk"><div class="lkrow"><span class="lkapp">${esc(n.lang || 'Chat')}</span>${host ? `<span class="lkhost">${esc(host)}</span>` : ''}</div>`
+    + (u ? `<a class="lkopen" href="${esc(u)}" target="_blank" rel="noopener noreferrer">Open chat</a>` : '<p class="note">No address yet. Tap Edit to add the chat\'s link.</p>')
+    + `<div class="lkbtns"><button class="mini" data-act="paste-passage">Paste as branch</button>${u ? '<button class="mini" data-act="copy-link">Copy link</button>' : ''}</div></div>`;
+}
 function body(n) {
   const c = n.content || '';
   switch (n.kind) {
@@ -99,6 +113,7 @@ function body(n) {
     case 'math': return `<div class="eq">${tex(c, true)}</div>`;
     case 'diagram': return n.lang === 'mermaid' ? '<div class="mmd">Drawing the diagram…</div>' : `<pre><code>${esc(c)}</code></pre><p class="note">A drawn preview for ${esc(n.lang || 'this kind of')} diagram comes in a later version.</p>`;
     case 'app': return `<pre><code${langCls(n.lang || 'html')}>${esc(c.split('\n').slice(0, 30).join('\n'))}</code></pre>${/html/i.test(n.lang || 'html') ? '<button class="mini" data-act="preview">Run preview</button>' : ''}`;
+    case 'link': return linkBody(n);
     case 'image': return `<img class="media" alt="${esc(n.title || 'Image')}" data-img>`;
     case 'audio': return `<audio controls preload="metadata" data-media></audio>${fileLine(n)}`;
     case 'video': return `<video class="media" controls playsinline preload="metadata" data-media></video>${fileLine(n)}`;
@@ -122,7 +137,7 @@ function build(n) {
   const rich = n.kind !== 'text', r = ((parseInt(n.id, 36) % 7) - 3) * 0.3;
   const kindTag = rich ? `<span class="kind">${esc(L[n.kind] + (n.lang && !['svg', 'latex'].includes(n.lang) ? ' · ' + n.lang : ''))}</span>` : '';
   const chips = (n.next || []).map((q, i) => `<button class="chip" data-act="chip" data-i="${i}">${esc(q)}</button>`).join('');
-  el.innerHTML = `<div class="paper${rich ? ' rich' : ''}" style="--c:var(--${rich ? 'card' : COLORS[n.c || 0]});--r:${rich ? 0 : r.toFixed(2)}deg"><div class="chead"><h3>${esc(n.title || L[n.kind])}</h3>${kindTag}</div><div class="cbody">${body(n)}</div><button class="more" data-act="expand" aria-label="Show more or less"></button>${chips ? `<div class="chips">${chips}</div>` : ''}<div class="acts"><button class="ask" data-act="ask">Ask</button><button data-act="link">Link</button><button data-act="edit">Edit</button><button class="rm" data-act="del">Remove</button></div></div>`;
+  el.innerHTML = `<div class="paper${rich ? ' rich' : ''}${n.lang === 'passage' ? ' passage' : ''}" style="--c:var(--${rich ? 'card' : COLORS[n.c || 0]});--r:${rich ? 0 : r.toFixed(2)}deg"><div class="chead"><h3>${esc(n.title || L[n.kind])}</h3>${kindTag}</div><div class="cbody">${body(n)}</div><button class="more" data-act="expand" aria-label="Show more or less"></button>${chips ? `<div class="chips">${chips}</div>` : ''}<div class="acts"><button class="ask" data-act="ask">Ask</button><button data-act="link">Link</button><button data-act="edit">Edit</button><button class="rm" data-act="del">Remove</button></div></div>`;
   return el;
 }
 function checkLong(el) {
@@ -288,6 +303,8 @@ nodesEl.addEventListener('click', async e => {
   else if (a === 'view-prompt') openPrompt(id);
   else if (a === 'paste') openPaste(id);
   else if (a === 'copy-code') copyText(n.content, 'Code copied');
+  else if (a === 'paste-passage') openPaste(id, { passage: true });
+  else if (a === 'copy-link') copyText(BB.cleanUrl(n.content), 'Link copied');
   else if (a === 'preview') overlay(`<iframe sandbox="allow-scripts" title="App preview"></iframe>`, c => { c.querySelector('iframe').srcdoc = n.content; });
   else if (a === 'save') { const r = await getAsset(n.asset); if (r) saveFile(r.name || 'file', r.blob); }
 });
@@ -465,19 +482,31 @@ function fromClipboard(html, plain) {
   return plain || '';
 }
 function insertAt(el, t) { const s = el.selectionStart ?? el.value.length, e = el.selectionEnd ?? s; el.value = el.value.slice(0, s) + t + el.value.slice(e); el.selectionStart = el.selectionEnd = s + t.length; }
-function openPaste(qid) {
-  pasteFor = { qid: qid && board.nodes[qid] ? qid : null, files: [] };
+const PT_HINT = $('#pt').placeholder;
+function openPaste(qid, o = {}) {
+  const passage = !!o.passage && !!qid && !!board.nodes[qid];   // a passage from a chat: pasted whole, as one card under a chat link
+  pasteFor = { qid: qid && board.nodes[qid] ? qid : null, files: [], passage };
   $('#pt').value = ''; $('#pAsk').hidden = !!pasteFor.qid; $('#pAskIn').value = '';
-  $('#pTo').innerHTML = pasteFor.qid ? `Reply to <b>${esc(trim(board.nodes[qid].text, 70))}</b>` : '<b>Paste a reply</b>';
+  $('#pTo').innerHTML = passage ? `Passage from <b>${esc(trim(label(board.nodes[qid]), 60))}</b>` : pasteFor.qid ? `Reply to <b>${esc(trim(board.nodes[qid].text, 70))}</b>` : '<b>Paste a reply</b>';
+  $('#pt').placeholder = passage ? 'Paste the passage you want to branch from. It stays whole, as one card you can highlight and question.' : PT_HINT;
+  $('#pdrop').hidden = $('#pfiles').hidden = passage; $('#pdone').textContent = passage ? 'Add passage' : 'Add cards';
   $('#pclip').hidden = !(navigator.clipboard && navigator.clipboard.read);
   pasteFiles(); openSheet('#pp'); setTimeout(() => $('#pt').focus(), 40);
 }
-function addFiles(list) { for (const f of list) if (f && f.size < 200 * 1048576 && pasteFor.files.length < 30) pasteFor.files.push(f); pasteFiles(); }
+/* One pasted passage becomes one card (kept whole, marked as a passage) under `pid`. */
+function addPassage(pid, text) {
+  text = String(text || '').trim(); if (!text) return null;
+  const parent = pid && board.nodes[pid] ? pid : null, id = BB.rid();
+  board.nodes[id] = { id, t: 'card', p: parent, x: 0, y: 0, kind: 'text', title: BB.titleOf(text), content: text.slice(0, 200000), lang: 'passage', next: [], c: 1 };
+  render(); BB.place(board, parent, [id], hh, O); render(); ensureVisible(parent ? [parent, id] : [id]); saveSoon(); return id;
+}
+function addFiles(list) { if (pasteFor.passage) return; for (const f of list) if (f && f.size < 200 * 1048576 && pasteFor.files.length < 30) pasteFor.files.push(f); pasteFiles(); }
 function pasteFiles() {
   $('#pfiles').innerHTML = pasteFor.files.map((f, i) => `<li><span>${esc(f.name || 'pasted image')}</span><small>${esc(L[BB.fileKind(f.type, f.name)] || 'Text')} · ${size(f.size)}</small><button class="mini" data-i="${i}">Remove</button></li>`).join('');
   pastePreview();
 }
 function pastePreview() {
+  if (pasteFor.passage) { const has = !!$('#pt').value.trim(); $('#pprev').textContent = has ? 'Makes 1 card: the passage, kept whole.' : 'Paste the passage.'; $('#pdone').disabled = !has; return; }
   const specs = BB.split($('#pt').value, { lexer }), counts = {};
   for (const s of specs) counts[s.kind] = (counts[s.kind] || 0) + 1;
   for (const f of pasteFor.files) { const k = BB.fileKind(f.type, f.name); counts[k === 'textfile' ? 'text file' : k] = (counts[k === 'textfile' ? 'text file' : k] || 0) + 1; }
@@ -515,6 +544,7 @@ $('#pclip').addEventListener('click', async () => {
 $('#pdone').addEventListener('click', async () => {
   const btn = $('#pdone'); btn.disabled = true;
   try {
+    if (pasteFor.passage) { const qid = pasteFor.qid; closeSheet(); if (addPassage(qid, $('#pt').value)) toast('Passage added. Highlight words in it to branch from just that part.'); return; }
     const specs = BB.split($('#pt').value, { lexer });
     for (const f of pasteFor.files) {
       const k = BB.fileKind(f.type, f.name), ext = (f.name.split('.').pop() || '').toLowerCase();
@@ -543,10 +573,71 @@ $('#pdone').addEventListener('click', async () => {
 });
 $('#pasteB').addEventListener('click', () => openPaste(null));
 
+/* Chat links: a card that holds the address of a chat in any AI app */
+let linkFor = null;
+function openLink(o = {}) {
+  const n = o.edit && board.nodes[o.edit], under = !n && sel && board.nodes[sel] ? sel : null;
+  linkFor = { edit: n ? n.id : null, passage: o.passage || '', under, touched: !!n || !!o.app };
+  $('#lkH').innerHTML = n ? '<b>Edit chat link</b>' : '<b>Link to a chat</b>';
+  $('#lkUrl').value = n ? n.content : (o.url || ''); $('#lkTitle').value = n ? n.title : (o.title || '');
+  $('#lkApp').value = n ? n.lang : (o.app || BB.appFromUrl($('#lkUrl').value) || '');
+  $('#lkApps').innerHTML = [...new Set([...prefs.apps.map(a => a.name), 'Claude', 'ChatGPT', 'Gemini', 'DeepSeek', 'Perplexity', 'Grok', 'Copilot', 'Mistral'])].map(a => `<option value="${esc(a)}">`).join('');
+  $('#lkUnderRow').hidden = !under; $('#lkUnder').checked = !!under; $('#lkUnderT').textContent = under ? `Place it under “${label(board.nodes[under])}”` : '';
+  $('#lkNote').textContent = linkFor.passage ? 'This passage needs a chat card to sit under. Add the chat\'s address, or leave it blank and just name the chat.' : 'Keep a chat from any AI app on the board. Tap the card to open the chat there, and paste passages from it back as branches.';
+  $('#lkSave').textContent = n ? 'Save' : linkFor.passage ? 'Add chat card and passage' : 'Add link card';
+  $('#lkPaste').hidden = !(navigator.clipboard && navigator.clipboard.readText);
+  openSheet('#lk'); setTimeout(() => $(n || $('#lkUrl').value ? '#lkTitle' : '#lkUrl').focus(), 40);
+}
+$('#lkUrl').addEventListener('input', () => { if (linkFor && !linkFor.touched) $('#lkApp').value = BB.appFromUrl($('#lkUrl').value) || ''; });
+$('#lkApp').addEventListener('input', () => { if (linkFor) linkFor.touched = true; });
+$('#lkPaste').addEventListener('click', () => navigator.clipboard.readText().then(t => { $('#lkUrl').value = t.trim(); $('#lkUrl').dispatchEvent(new Event('input')); }).catch(() => toast('Reading the clipboard was blocked. Long-press in the box and choose Paste.')));
+$('#lkSave').addEventListener('click', () => {
+  if (!linkFor) return;
+  const raw = $('#lkUrl').value.trim(), url = BB.cleanUrl(raw);
+  if (raw && !url) { toast('That doesn\'t look like a web address. It should start with https://'); return; }
+  const app = $('#lkApp').value.trim().slice(0, 40) || BB.appFromUrl(url) || 'Chat', title = $('#lkTitle').value.trim().slice(0, 200) || (app === 'Chat' ? 'Chat' : `${app} chat`);
+  if (linkFor.edit) { const n = board.nodes[linkFor.edit]; if (n) { n.title = title; n.content = url; n.lang = app; bump(n); } closeSheet(); render(); saveSoon(); return; }
+  const parent = linkFor.under && $('#lkUnder').checked && board.nodes[linkFor.under] ? linkFor.under : null, id = BB.rid(), passage = linkFor.passage;
+  board.nodes[id] = { id, t: 'card', p: parent, x: 0, y: 0, kind: 'link', title, content: url, lang: app, next: [], c: 0 };
+  linkFor = null; closeSheet(); render(); BB.place(board, parent, [id], hh, O); render();
+  if (passage) { addPassage(id, passage); toast('Chat card and passage added.'); }
+  else { ensureVisible(parent ? [parent, id] : [id]); saveSoon(); toast(url ? 'Chat link added. Tap Open chat, or paste a passage back under it.' : 'Chat card added. Tap Edit to add its link.'); }
+});
+$('#newL').addEventListener('click', () => openLink());
+
+/* Android's Share menu: the installed app appears there, and what you share arrives here as a branch. */
+let shareFor = null;
+function handleShare() {
+  const q = new URLSearchParams(location.search); if (!['title', 'text', 'url'].some(k => q.has(k))) return;
+  const item = BB.parseShare({ title: q.get('title'), text: q.get('text'), url: q.get('url') });
+  try { history.replaceState(null, '', location.pathname); } catch (e) {}   // so a reload doesn't add it twice
+  if (item.text || item.url) openShare(item);
+}
+function openShare(item) {
+  closeSheet(); shareFor = item; const chats = Object.values(board.nodes).filter(n => n.t === 'card' && n.kind === 'link'), same = item.url && chats.find(c => BB.cleanUrl(c.content) === item.url);
+  $('#shH').innerHTML = item.text ? '<b>Shared to Branch Board</b>' : '<b>Shared a chat link</b>';
+  $('#shQ').textContent = [item.text, item.url].filter(Boolean).join('\n\n');
+  $('#shTo').innerHTML = chats.map(c => `<option value="${esc(c.id)}">${esc(trim(c.title || 'Chat', 40))} · ${esc(c.lang || 'Chat')}</option>`).join('') + '<option value="new">A new chat card…</option><option value="none">On its own, under no chat</option>';
+  // Which chat: the one with the same address; a new card if it brings an address we don't have; else the chat the selected card sits under, or the newest chat.
+  const up = sel && board.nodes[sel] ? BB.pathOf(board, sel).reverse().find(n => n.t === 'card' && n.kind === 'link') : null;
+  $('#shTo').value = same ? same.id : item.url ? 'new' : up ? up.id : chats.length ? chats[chats.length - 1].id : 'new';
+  $('#shToF').hidden = $('#shAdd').hidden = !item.text;
+  $('#shLink').hidden = !item.url || !!same; $('#shLink').className = item.text ? 'ghost' : 'primary';
+  openSheet('#sh');
+}
+$('#shAdd').addEventListener('click', () => {
+  if (!shareFor) return; const it = shareFor, to = $('#shTo').value; shareFor = null; closeSheet();
+  if (to === 'new') openLink({ passage: it.text, url: it.url, title: it.title });
+  else { addPassage(to === 'none' ? null : to, it.text); toast('Added as a branch.'); }
+});
+$('#shLink').addEventListener('click', () => { if (!shareFor) return; const it = shareFor; shareFor = null; closeSheet(); openLink({ url: it.url, title: it.title }); });
+
 /* Edit, split, merge */
 const TEXTY = ['text', 'table', 'code', 'data', 'math', 'diagram', 'app'];
 function openEdit(id) {
-  const n = id === 'new-thought' ? { t: 't', text: '' } : board.nodes[id]; if (!n) return; editId = id;
+  const n = id === 'new-thought' ? { t: 't', text: '' } : board.nodes[id]; if (!n) return;
+  if (n.t === 'card' && n.kind === 'link') { openLink({ edit: id }); return; }
+  editId = id;
   const isQ = n.t === 'q' || n.t === 't', texty = isQ || TEXTY.includes(n.kind) || (n.kind === 'image' && !n.asset);
   $('#esH').innerHTML = id === 'new-thought' ? '<b>Add a thought</b>' : `Edit <b>${esc(label(n) || 'thought')}</b>`; $('#esTitleF').hidden = isQ; $('#esTitle').value = isQ ? '' : n.title;
   $('#esT').hidden = !texty; $('#esT').value = isQ ? n.text : (n.content || '');
@@ -599,20 +690,24 @@ $('#appsB').addEventListener('click', openApps);
 /* ---------- Google Drive (hosted version only) ---------- */
 const DAPI = 'https://www.googleapis.com/drive/v3', DUP = 'https://www.googleapis.com/upload/drive/v3';
 const Drive = {
-  token: null, exp: 0, conf: Object.assign({ client: '', folder: '', folderName: '', files: {} }, LS.get('bb2:drive') || {}),
+  token: null, exp: 0, conf: Object.assign({ client: '', folder: '', folderName: '', files: {}, sync: {}, signed: false }, LS.get('bb2:drive') || {}),
   save() { LS.set('bb2:drive', this.conf); },
   on() { return !!(this.conf.client && this.conf.folder); },
   live() { return !!(this.token && Date.now() < this.exp - 60000); },
-  async auth() {
+  near() { return !!this.token && Date.now() > this.exp - 6 * 60000; },   // within 6 minutes of running out
+  async auth(prompt = '') {
     if (this.live()) return this.token;
     await loadScript('https://accounts.google.com/gsi/client');
     return new Promise((res, rej) => {
       const tc = google.accounts.oauth2.initTokenClient({ client_id: this.conf.client, scope: 'https://www.googleapis.com/auth/drive.file',
-        callback: r => { if (r.error) return rej(r); this.token = r.access_token; this.exp = Date.now() + (+r.expires_in || 3600) * 1000; res(this.token); },
+        callback: r => { if (r.error) return rej(r); this.token = r.access_token; this.exp = Date.now() + (+r.expires_in || 3600) * 1000; if (!this.conf.signed) { this.conf.signed = true; this.save(); } res(this.token); },
         error_callback: e => rej(e) });
-      tc.requestAccessToken({ prompt: '' });
+      tc.requestAccessToken({ prompt });
     });
   },
+  /* Renew the sign-in without asking: Google already has your permission, so with prompt 'none' it hands back a fresh hour with no screen.
+     If the browser blocks that (it needs a tap), we give up quietly and try again on your next tap. */
+  async silent() { await Promise.race([this.auth('none'), new Promise((_, no) => setTimeout(() => no({ timeout: true }), 10000))]); },
   async req(url, opt = {}) {
     if (!this.live()) throw { auth: true };
     const r = await fetch(url, { ...opt, headers: { ...(opt.headers || {}), Authorization: 'Bearer ' + this.token } });
@@ -625,8 +720,8 @@ const Drive = {
   async upload(fid, meta, blob) {
     const b = 'bb' + Math.random().toString(36).slice(2);
     const body = new Blob([`--${b}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(meta)}\r\n--${b}\r\nContent-Type: ${blob.type || 'application/octet-stream'}\r\n\r\n`, blob, `\r\n--${b}--`]);
-    const url = fid ? `${DUP}/files/${encodeURIComponent(fid)}?uploadType=multipart&fields=id` : `${DUP}/files?uploadType=multipart&fields=id`;
-    return (await this.json(url, { method: fid ? 'PATCH' : 'POST', headers: { 'Content-Type': `multipart/related; boundary=${b}` }, body })).id;
+    const url = fid ? `${DUP}/files/${encodeURIComponent(fid)}?uploadType=multipart&fields=id,version` : `${DUP}/files?uploadType=multipart&fields=id,version`;
+    return this.json(url, { method: fid ? 'PATCH' : 'POST', headers: { 'Content-Type': `multipart/related; boundary=${b}` }, body });
   },
   async folder() {
     if (this.conf.folder) return this.conf.folder;
@@ -637,46 +732,137 @@ const Drive = {
   },
   async list() {
     const q = encodeURIComponent(`'${this.conf.folder}' in parents and appProperties has { key='bbv' and value='2' } and trashed=false`);
-    return (await this.json(`${DAPI}/files?q=${q}&fields=files(id,name,appProperties)&pageSize=200`)).files || [];
+    return (await this.json(`${DAPI}/files?q=${q}&fields=files(id,name,version,appProperties)&pageSize=200`)).files || [];
   }
 };
-let driveT = 0, driveChain = Promise.resolve(), driveNagged = false;
+let driveT = 0, driveChain = Promise.resolve(), driveNagged = false, driveBusy = false;
 function driveSoon() { clearTimeout(driveT); driveT = setTimeout(() => { const b = board; driveChain = driveChain.then(() => drivePush(b)).catch(driveErr); }, 2500); }
 function driveErr(e) {
   if (e && e.auth) { setSaved('On this device · Drive needs reconnecting'); if (!driveNagged) { driveNagged = true; toast('Reconnect Google Drive to keep syncing.', 'Reconnect', driveConnect); } }
   else setSaved('On this device · Drive sync failed, will retry');
 }
-async function drivePush(b) {
-  if (!Drive.on() || !Drive.live()) throw { auth: true };
+/* Send one board to Drive (its files first, then the board) and remember which Drive version we sent. */
+async function uploadBoard(b) {
   const folder = Drive.conf.folder;
   for (const m of Object.values(b.assets)) {
     if (m.drive) continue; const r = await Store.getAsset(m.id); if (!r) continue;
-    m.drive = await Drive.upload(null, { name: `file ${m.id} ${m.name}`.slice(0, 200), parents: [folder], appProperties: { bba: m.id } }, r.blob);
+    m.drive = (await Drive.upload(null, { name: `file ${m.id} ${m.name}`.slice(0, 200), parents: [folder], appProperties: { bba: m.id } }, r.blob)).id;
   }
-  const j = BB.toJSON(b), fid = Drive.conf.files[b.id];
-  const meta = { name: `${b.title} (${b.id}).json`.slice(0, 200), appProperties: { bbv: '2', bb: b.id, updated: String(b.updated) } };
+  const upd = b.updated, j = BB.toJSON(b), fid = Drive.conf.files[b.id];
+  const meta = { name: `${b.title} (${b.id}).json`.slice(0, 200), appProperties: { bbv: '2', bb: b.id, updated: String(upd) } };
   if (!fid) meta.parents = [folder];
-  Drive.conf.files[b.id] = await Drive.upload(fid, meta, new Blob([JSON.stringify(j)], { type: 'application/json' })); Drive.save();
-  if (b === board) { await Store.put(serial(b)); setSaved('Saved to Google Drive'); }
+  const r = await Drive.upload(fid, meta, new Blob([JSON.stringify(j)], { type: 'application/json' }));
+  Drive.conf.files[b.id] = r.id; Drive.conf.sync[b.id] = { ver: r.version, base: upd }; Drive.save();
+  await Store.put(serial(b)); setSaved('Saved to Google Drive');
 }
-async function driveSync() {
-  const files = await Drive.list(), seen = new Set();
-  for (const f of files) {
-    const p = f.appProperties || {}, id = p.bb, upd = +p.updated || 0; if (!BB.okId(id)) continue;
-    seen.add(id); Drive.conf.files[id] = f.id;
-    const local = boards.find(b => b.id === id);
-    if (!local || upd > local.updated) {
-      const raw = await (await Drive.req(`${DAPI}/files/${encodeURIComponent(f.id)}?alt=media`)).json();
-      const b = BB.clean(raw, { id, updated: upd }); await Store.put(serial(b));
-      const e = { id, title: b.title, updated: b.updated }, i = boards.findIndex(x => x.id === id); if (i >= 0) boards[i] = e; else boards.push(e);
-      if (id === board.id && !saveT) show(b);
+/* Save to Drive. First look at Drive's copy: if another device changed it since we last agreed,
+   merge before sending, so nothing the other device did is overwritten. */
+async function drivePush(b) {
+  if (!Drive.on() || !Drive.live()) throw { auth: true };
+  const fid = Drive.conf.files[b.id];
+  if (fid) {
+    let meta = null;
+    try { meta = await Drive.json(`${DAPI}/files/${encodeURIComponent(fid)}?fields=id,version,trashed,appProperties`); }
+    catch (e) { if (!(e && e.status === 404)) throw e; }
+    if (!meta || meta.trashed) { delete Drive.conf.files[b.id]; delete Drive.conf.sync[b.id]; }
+    else {
+      const st = Drive.conf.sync[b.id];
+      if (!st || st.ver !== meta.version) { await pullMerge(b.id, meta); return; }
+      if (st.base === b.updated) return;   // nothing new since the last upload
     }
   }
-  Drive.save();
-  for (const lb of boards) if (!seen.has(lb.id)) { const r = lb.id === board.id ? board : await Store.get(lb.id).then(x => x && BB.clean(x)); if (r) await drivePush(r); }
-  if (board.updated && !seen.has(board.id)) await drivePush(board);
-  boards.sort((a, c) => c.updated - a.updated); renderBoards(); setSaved('Saved to Google Drive');
+  await uploadBoard(b);
 }
+/* Drive's copy of a board has changed (or we have never compared). Download it, merge it card by card
+   with ours, keep the result on this device, and send it back if Drive is missing something of ours. */
+async function pullMerge(id, f) {
+  const remoteUpd = +((f.appProperties || {}).updated) || 0;
+  const raw = await (await Drive.req(`${DAPI}/files/${encodeURIComponent(f.id)}?alt=media`)).json();
+  const remote = BB.clean(raw, { id, updated: remoteUpd });
+  const stored = await Store.get(id).catch(() => null);
+  // Nothing is awaited between here and applying the merge, so nothing typed meanwhile can slip through.
+  const isOpen = id === board.id;
+  if (isOpen) stampNow();
+  const mine = isOpen ? BB.clean(serial(board), { id }) : stored ? BB.clean(stored, { id }) : null;
+  if (!mine) {   // a board this device has never seen
+    await Store.put(serial(remote));
+    const e = { id, title: remote.title, updated: remote.updated }, i = boards.findIndex(x => x.id === id); if (i >= 0) boards[i] = e; else boards.push(e);
+    Drive.conf.sync[id] = { ver: f.version, base: remote.updated }; Drive.save(); return;
+  }
+  const st = Drive.conf.sync[id], m = BB.merge(mine, remote, st ? st.base : Math.min(mine.updated, remote.updated), Date.now());
+  if (m.localChanged) {
+    if (isOpen) applyMerged(m.board);
+    else { await Store.put(serial(m.board)); const e = { id, title: m.board.title, updated: m.board.updated }, i = boards.findIndex(x => x.id === id); if (i >= 0) boards[i] = e; else boards.push(e); }
+  }
+  if (m.localAhead) await uploadBoard(isOpen ? board : m.board);
+  else { Drive.conf.sync[id] = { ver: f.version, base: m.board.updated }; Drive.save(); }
+  if (isOpen && m.localChanged) {
+    if (m.conflicts) toast(`${m.conflicts} card${m.conflicts > 1 ? 's were' : ' was'} changed on two devices at once. The older wording is kept beside it as a “Conflict copy”.`);
+    else setSaved('Updated from another device');
+  }
+}
+/* Put a merged board into the open board in place, so the view, selection and any open sheet stay where they are. */
+function applyMerged(src) {
+  const old = board.nodes;
+  for (const n of Object.values(src.nodes)) { const o = old[n.id]; if (o) { const v = BB.sigOf(o) !== BB.sigOf(n) ? (o._v || 0) + 1 : o._v; if (v !== undefined) n._v = v; } }
+  Object.assign(board, { nodes: src.nodes, links: src.links, assets: src.assets, title: src.title, dead: src.dead, ldead: src.ldead, lu: src.lu, tu: src.tu, updated: src.updated });
+  sigs = BB.snap(board);
+  if (sel && !board.nodes[sel]) sel = null;
+  if (linkFrom && !board.nodes[linkFrom]) endLink();
+  if (comp && comp.parent && !board.nodes[comp.parent]) closeSheet();
+  if (document.activeElement !== $('#title')) $('#title').value = board.title;
+  render(); saveNow(); renderBoards();
+}
+/* Boards deleted here have their Drive file moved to the Drive bin. If the sign-in had lapsed at that moment, the file waits in a queue. */
+async function driveTrashPending() {
+  for (const fid of [...(Drive.conf.trash || [])]) {
+    try { await Drive.req(`${DAPI}/files/${encodeURIComponent(fid)}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ trashed: true }) }); }
+    catch (e) { if (e && (e.auth || e.status !== 404)) { if (e && e.auth) throw e; continue; } }
+    Drive.conf.trash = Drive.conf.trash.filter(x => x !== fid); Drive.save();
+  }
+}
+/* Look at everything in the Drive folder: merge whatever changed, upload boards Drive has never seen. */
+async function driveSync() {
+  await driveTrashPending();
+  const waiting = new Set(Drive.conf.trash || []), files = (await Drive.list()).filter(f => !waiting.has(f.id)), seen = new Set();
+  for (const f of files) {
+    const id = (f.appProperties || {}).bb; if (!BB.okId(id)) continue;
+    seen.add(id); Drive.conf.files[id] = f.id;
+    const st = Drive.conf.sync[id];
+    if (!st || st.ver !== f.version) { await pullMerge(id, f); continue; }
+    // Drive is unchanged since we last looked. If this device has edits that never got sent (it was offline), send them now.
+    if (id === board.id) stampNow();
+    const lb = id === board.id ? board : boards.find(x => x.id === id);
+    if (lb && lb.updated > st.base) { const r = id === board.id ? board : await Store.get(id).then(x => x && BB.clean(x)); if (r && r.updated > st.base) await uploadBoard(r); }
+  }
+  Drive.save();
+  // Boards Drive has never seen are uploaded. A board that WAS on Drive and is now gone was deleted on another device:
+  // it is left here untouched, not re-uploaded, so a deletion is never undone behind your back.
+  for (const lb of boards) if (!seen.has(lb.id) && !Drive.conf.sync[lb.id]) { const r = lb.id === board.id ? board : await Store.get(lb.id).then(x => x && BB.clean(x)); if (r) { delete Drive.conf.files[lb.id]; await uploadBoard(r); } }
+  if (board.updated && !seen.has(board.id) && !Drive.conf.sync[board.id] && !boards.some(x => x.id === board.id)) { delete Drive.conf.files[board.id]; await uploadBoard(board); }
+  boards.sort((a, c) => c.updated - a.updated); renderBoards(); if (!saveT) setSaved('Saved to Google Drive');
+}
+/* The background check: about once a minute while the page is visible and online, and the moment you come back to it. */
+let renewing = false, renewT = 0;
+async function driveRenew() {
+  if (renewing || !Drive.on() || !Drive.conf.signed) return false;
+  renewing = true; renewT = Date.now();
+  try { await Drive.silent(); } catch (e) { /* needs a tap; the next tap tries again */ }
+  renewing = false; return Drive.live();
+}
+function driveTick() {
+  if (!Drive.on() || document.hidden || navigator.onLine === false || driveBusy) return;
+  if ((!Drive.live() || Drive.near()) && Date.now() - renewT > 90000)       // the sign-in lasts about an hour: renew it quietly before it runs out
+    driveRenew().then(ok => { if (ok) driveTick(); else if (!Drive.live() && Drive.token) driveErr({ auth: true }); });
+  if (!Drive.live()) return;
+  if (drag && drag.moved) return;                                              // never in the middle of a drag
+  driveBusy = true; driveChain = driveChain.then(driveSync).catch(driveErr).finally(() => { driveBusy = false; });
+}
+setInterval(driveTick, 60000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) driveTick(); });
+addEventListener('online', driveTick);
+/* Browsers only allow the quiet renewal from a tap, so any tap on the page while the sign-in is stale or nearly out renews it, with nothing shown. */
+addEventListener('pointerdown', () => { if (Drive.on() && Drive.conf.signed && !renewing && (!Drive.live() || Drive.near())) driveRenew().then(ok => { if (ok) { driveNagged = false; driveTick(); } }); }, true);
 async function driveConnect() {
   if (!Drive.conf.client) { openDrive(); return; }
   try { setSaved('Connecting to Google Drive…'); await Drive.auth(); await Drive.folder(); driveChain = driveChain.then(driveSync).catch(driveErr); await driveChain; driveNagged = false; if ($('#ds').classList.contains('open')) openDrive(); }
@@ -689,8 +875,8 @@ function openDrive() {
   $('#dOff').hidden = !Drive.on(); openSheet('#ds');
 }
 $('#driveB').addEventListener('click', () => { closePanels(); openDrive(); });
-$('#dGo').addEventListener('click', () => { const c = $('#dClient').value.trim(); if (!/\.apps\.googleusercontent\.com$/.test(c)) { toast('That doesn\'t look like a Google OAuth client ID.'); return; } if (c !== Drive.conf.client) { Drive.conf = { client: c, folder: '', folderName: '', files: {} }; Drive.token = null; } Drive.save(); driveConnect(); });
-$('#dOff').addEventListener('click', () => { Drive.conf = { client: Drive.conf.client, folder: '', folderName: '', files: {} }; Drive.token = null; Drive.save(); for (const b of Object.values(board.assets)) delete b.drive; openDrive(); setSaved('Saved on this device'); toast('Drive disconnected. Your Drive files stay where they are.'); });
+$('#dGo').addEventListener('click', () => { const c = $('#dClient').value.trim(); if (!/\.apps\.googleusercontent\.com$/.test(c)) { toast('That doesn\'t look like a Google OAuth client ID.'); return; } if (c !== Drive.conf.client) { Drive.conf = { client: c, folder: '', folderName: '', files: {}, sync: {} }; Drive.token = null; } Drive.save(); driveConnect(); });
+$('#dOff').addEventListener('click', () => { Drive.conf = { client: Drive.conf.client, folder: '', folderName: '', files: {}, sync: {} }; Drive.token = null; Drive.save(); for (const b of Object.values(board.assets)) delete b.drive; openDrive(); setSaved('Saved on this device'); toast('Drive disconnected. Your Drive files stay where they are.'); });
 
 /* ---------- flash, overlay, dialog ---------- */
 function hide(s) { const el = $(s); el.classList.remove('open'); if (s === '#dlg' || s === '#ov') el.hidden = true; }
@@ -705,7 +891,7 @@ $('#dlgX').addEventListener('click', () => hide('#dlg'));
 
 /* ---------- boards ---------- */
 function show(b) {
-  board = b; sel = null; linkFrom = null; comp = null; hide('#banner'); closeSheet();
+  board = b; sigs = BB.snap(b); sel = null; linkFrom = null; comp = null; hide('#banner'); closeSheet();
   for (const [, el] of els) { ro.unobserve(el); el.remove(); } els.clear(); longs.clear(); opened.clear();
   $('#title').value = board.title; applyView(); render(); renderBoards();
   if (!Object.keys(board.nodes).length) openComposer(null);
@@ -730,7 +916,8 @@ async function deleteBoard(id) {
   const r = id === board.id ? serial(board) : await Store.get(id);
   boards = boards.filter(b => b.id !== id);
   if (r) await Store.delAssets(Object.keys(r.assets || {}));
-  const fid = Drive.conf.files[id]; if (fid && Drive.live()) { Drive.req(`${DAPI}/files/${encodeURIComponent(fid)}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ trashed: true }) }).catch(() => {}); delete Drive.conf.files[id]; Drive.save(); }
+  const fid = Drive.conf.files[id];
+  if (fid) { Drive.conf.trash = [...(Drive.conf.trash || []), fid]; delete Drive.conf.files[id]; delete Drive.conf.sync[id]; Drive.save(); if (Drive.live()) driveChain = driveChain.then(driveTrashPending).catch(() => {}); }
   await Store.del(id);
   if (id === board.id) { clearTimeout(saveT); saveT = 0; if (boards[0]) await openBoard(boards[0].id); else show(BB.newBoard()); }
   renderBoards(); toast('Board deleted');
@@ -767,7 +954,7 @@ $('#importF').addEventListener('change', async e => {
     const b = BB.clean(raw, { newId: true, remapAssets: true, title: String((raw && raw.title) || 'Imported board').slice(0, 70) });
     for (const [oldId, newId] of Object.entries(b._amap)) { const m = b.assets[newId]; if (blobs[oldId]) await Store.putAsset({ ...m, blob: new Blob([blobs[oldId]], { type: m.mime }) }); else delete b.assets[newId]; }
     if (!Object.keys(b.nodes).length) { toast('No cards found in that file.'); return; }
-    if (saveT) saveNow(); show(b); saveSoon(); setTimeout(fit, 60); toast('Board imported.');
+    if (saveT) saveNow(); show(b); sigs = BB.snap(null); saveSoon(); setTimeout(fit, 60); toast('Board imported.');
   } catch (err) { toast('That file could not be read as a board.'); }
 });
 $('#copyB').addEventListener('click', () => { closePanels(); copyText(JSON.stringify(BB.toJSON(board), null, 1), 'Board copied as JSON'); });
@@ -786,7 +973,7 @@ document.addEventListener('visibilitychange', () => { if (document.hidden && sav
   boards = await Store.list().catch(() => []);
   const last = LS.get('bb2:last'); let b = null;
   for (const id of [last, boards[0] && boards[0].id]) { if (b || !id) continue; const r = await Store.get(id).catch(() => null); if (r) b = BB.clean(r); }
-  show(b || BB.newBoard());
+  show(b || BB.newBoard()); handleShare();
   if (Drive.on()) { loadScript('https://accounts.google.com/gsi/client').catch(() => {}); setSaved('On this device · connect Drive to sync'); toast('Sync with Google Drive?', 'Connect', driveConnect); }
   try { if ('serviceWorker' in navigator && location.protocol === 'https:' && window.self === window.top) navigator.serviceWorker.register('sw.js').catch(() => {}); } catch (e) {}
 })();

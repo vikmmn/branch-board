@@ -33,7 +33,24 @@ Drive sync works on the hosted copy (GitHub Pages), not in the preview inside Cl
 5. Copy the client ID, which ends in `.apps.googleusercontent.com`.
 6. In Branch Board, open More, then Google Drive sync, paste the client ID and tap Connect.
 
-Branch Board creates a **Branch Board** folder in your Drive. It can only see the files it creates. Move that folder into Readables if you like; syncing follows it. Boards are also kept on the device, so the app works offline. Google sign-ins last about an hour, so after that the app asks you to tap Reconnect, and nothing is lost meanwhile.
+Branch Board creates a **Branch Board** folder in your Drive. It can only see the files it creates. Move that folder into Readables if you like; syncing follows it. Boards are also kept on the device, so the app works offline. Google sign-ins last about an hour. The app renews them quietly a few minutes before they run out, and if the browser blocks that, on your next tap anywhere on the page. Only if both fail does it ask you to tap Reconnect, and nothing is lost meanwhile.
+
+### How syncing works across devices
+
+- Boards are merged **card by card**, not file by file. Two devices can edit different cards of one board and both edits are kept.
+- Before every upload the app looks at Drive's copy. If another device changed it, the two are merged first, then sent.
+- While the page is open and online the app also checks Drive about once a minute, and when you come back to the tab. Changes from another device appear in place without moving your view or selection.
+- If the same card's words were changed on two devices, the newer wording stays and the older is kept beside it as a **Conflict copy**, so nothing is lost.
+- Panning and zooming are saved on the device but are not sent to Drive.
+- Deleting a board on one device does not delete it on the others. They keep their copy.
+- Device clocks should be roughly right (within a minute): "newer" is decided by the time each device recorded.
+
+## Chat links and the Android Share menu
+
+- **Chat link** (bottom bar) adds a card holding the address of a chat in any AI app: ChatGPT, Claude, Gemini, DeepSeek, Perplexity, or anything with a web address. The app is recognised from the address. Tap **Open chat** to go back to that chat.
+- **Paste as branch** on a link card takes a passage you copied from that chat and adds it under the card as one whole card (not split up). Highlight words in it to branch from just that part.
+- Once the app is installed on Android, **Branch Board appears in the Share menu**. Share a passage or a chat link from another app and choose where it goes: under an existing chat card, under a new one, or on its own. If you installed the app before this feature existed, remove it from the home screen and add it again so Android learns about Share.
+- DeepSeek and Perplexity are in the AI apps list, switched off until you turn them on in More, AI apps and models.
 
 ## Board file format
 
