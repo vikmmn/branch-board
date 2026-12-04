@@ -1,5 +1,5 @@
 /* Branch Board offline cache: the app files and the libraries it loads. */
-const CACHE = 'bb-v12';
+const CACHE = 'bb-v13';
 const SHELL = ['./', 'index.html', 'core.js', 'app.js', 'style.css', 'bug.js', 'html2canvas.min.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
 // Fetch each file fresh (not from the browser's own short-lived copy) so an update never installs a half-old version.
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => Promise.all(SHELL.map(u => fetch(new Request(u, { cache: 'reload' })).then(r => { if (!r.ok) throw new Error(u); return c.put(u, r); })))).then(() => self.skipWaiting())); });

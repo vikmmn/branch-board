@@ -850,16 +850,18 @@ async function driveSync() {
   boards.sort((a, c) => c.updated - a.updated); renderBoards(); if (!saveT) setSaved('Saved to Google Drive');
 }
 /* The background check: about once a minute while the page is visible and online, and the moment you come back to it. */
-let renewing = false, renewT = 0;
+let renewing = false, renewT = 0, renewFails = 0;
+/* Google's quiet renewal flashes a small window for a second or two, so it is rationed: at most once per 5 minutes, and after a failure the wait doubles (10, 20, 40, 60 minutes). A tap never retries inside that wait. */
+const renewOk = () => Date.now() - renewT > Math.min(60, 5 * 2 ** renewFails) * 60000;
 async function driveRenew() {
   if (renewing || !Drive.on() || !Drive.conf.signed) return false;
   renewing = true; renewT = Date.now();
-  try { await Drive.silent(); } catch (e) { /* needs a tap; the next tap tries again */ }
+  try { await Drive.silent(); renewFails = 0; } catch (e) { renewFails = Math.min(renewFails + 1, 4); }
   renewing = false; return Drive.live();
 }
 function driveTick() {
   if (!Drive.on() || document.hidden || navigator.onLine === false || driveBusy) return;
-  if ((!Drive.live() || Drive.near()) && Date.now() - renewT > 90000)       // the sign-in lasts about an hour: renew it quietly before it runs out
+  if (!Drive.live() && renewOk())       // the sign-in lasts about an hour; renewed only when it has run out (never just before, which would flash for nothing)
     driveRenew().then(ok => { if (ok) driveTick(); else if (!Drive.live()) setSaved('On this device · Drive syncs on your next tap'); });
   if (!Drive.live()) return;
   if (drag && drag.moved) return;                                              // never in the middle of a drag
@@ -869,7 +871,7 @@ setInterval(driveTick, 60000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) driveTick(); });
 addEventListener('online', driveTick);
 /* Browsers only allow the quiet renewal from a tap, so any tap on the page while the sign-in is stale or nearly out renews it, with nothing shown. */
-addEventListener('pointerdown', () => { if (Drive.on() && Drive.conf.signed && !renewing && (!Drive.live() || Drive.near())) driveRenew().then(ok => { if (ok) { driveNagged = false; driveTick(); } }); }, true);
+addEventListener('pointerdown', () => { if (Drive.on() && Drive.conf.signed && !renewing && !Drive.live() && renewOk()) driveRenew().then(ok => { if (ok) { driveNagged = false; driveTick(); } }); }, true);
 async function driveConnect() {
   if (!Drive.conf.client) { openDrive(); return; }
   try { setSaved('Connecting to Google Drive…'); await Drive.auth(); await Drive.folder(); driveChain = driveChain.then(driveSync).catch(driveErr); await driveChain; driveNagged = false; if ($('#ds').classList.contains('open')) openDrive(); }
@@ -1191,7 +1193,7 @@ setTimeout(() => {
 
 /* ---------- updates ---------- */
 /* VERSION goes up with every release, together with the cache name in sw.js (bb-vN). */
-const VERSION = 12;
+const VERSION = 13;
 let updateReady = false;
 $('#hverT').textContent = 'Branch Board version ' + VERSION;
 (function updates() {
