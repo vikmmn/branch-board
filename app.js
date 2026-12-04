@@ -55,7 +55,7 @@ const Store = {
 };
 const serial = b => JSON.parse(JSON.stringify({ id: b.id, title: b.title, nodes: b.nodes, links: b.links, assets: b.assets, view: b.view, updated: b.updated, dead: b.dead, ldead: b.ldead, lu: b.lu, tu: b.tu }, (k, v) => k === '_v' ? undefined : v));
 let saveT = 0, chain = Promise.resolve(), sigs = BB.snap(null), driveWanted = false;
-function setSaved(t) { $('#saved').textContent = t; $('#saved2').textContent = t; }
+function setSaved(t) { $('#saved').textContent = t; $('#saved2').textContent = t; $('#saved3').textContent = t; }
 function saveSoon() { clearTimeout(saveT); setSaved('Saving…'); saveT = setTimeout(saveNow, 600); }
 /* Work out what really changed since the last save (cards, links, title) and stamp it.
    Panning and zooming are saved on this device but are not edits, so they never go to Drive. */
@@ -891,7 +891,7 @@ $('#dlgX').addEventListener('click', () => hide('#dlg'));
 
 /* ---------- boards ---------- */
 function show(b) {
-  board = b; sigs = BB.snap(b); sel = null; linkFrom = null; comp = null; hide('#banner'); closeSheet();
+  board = b; sigs = BB.snap(b); sel = null; linkFrom = null; comp = null; hide('#banner'); closeSheet(); closeHome();
   for (const [, el] of els) { ro.unobserve(el); el.remove(); } els.clear(); longs.clear(); opened.clear();
   $('#title').value = board.title; applyView(); render(); renderBoards();
   if (!Object.keys(board.nodes).length) openComposer(null);
@@ -901,31 +901,80 @@ async function openBoard(id) {
   const r = await Store.get(id); if (!r) { toast('That board could not be opened.'); return; }
   show(BB.clean(r)); LS.set('bb2:last', id); closePanels();
 }
-function renderBoards() {
-  const list = boards.some(b => b.id === board.id) ? boards : [{ id: board.id, title: board.title, updated: board.updated }, ...boards];
-  $('#blist').innerHTML = list.map(b => `<div class="brow${b.id === board.id ? ' cur' : ''}" data-id="${esc(b.id)}"><button class="row" data-open>${esc(b.title || 'Untitled board')}<small>${b.updated ? esc(new Date(b.updated).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })) : 'new'}</small></button><button class="mini" data-del>Delete</button></div>`).join('');
+/* The boards home screen: a grid of boards, each with a small map of its branches. Pins and colours are kept on this device. */
+const PINS = () => LS.get('bb2:pins') || [], COLS = () => LS.get('bb2:cols') || {}, TAGS = ['', '--y', '--p', '--g', '--b'];
+let sums = new Map(), homeQ = '', homeConfirm = null;
+function summarize(b) {
+  const nodes = Object.values(b.nodes || {}), pts = [], txt = [b.title || ''];
+  let q = 0, n = 0;
+  for (const x of nodes) {
+    if (x.t === 'q') q++; else n++;
+    if (pts.length < 150) pts.push({ id: x.id, p: x.p, t: x.t, c: x.c | 0, x: +x.x || 0, y: +x.y || 0 });
+    txt.push(x.t === 'card' ? (x.title || '') + ' ' + (x.kind === 'text' || x.kind === 'code' || x.kind === 'math' || x.kind === 'table' ? (x.content || '').slice(0, 600) : '') : (x.text || ''));
+  }
+  return { id: b.id, title: b.title || 'Untitled board', updated: b.updated || 0, q, n, pts, text: txt.join(' ').slice(0, 20000).toLowerCase() };
 }
-$('#blist').addEventListener('click', e => {
-  const r = e.target.closest('.brow'); if (!r) return; const id = r.dataset.id;
-  if (e.target.closest('[data-open]')) { if (id !== board.id) openBoard(id); else closePanels(); }
-  else if (e.target.closest('[data-del]')) r.innerHTML = '<span class="row">Delete this board and its files?</span><button class="mini danger" data-yes>Delete</button><button class="mini" data-no>Keep</button>';
-  else if (e.target.closest('[data-yes]')) deleteBoard(id);
-  else if (e.target.closest('[data-no]')) renderBoards();
+function thumb(s) {
+  if (!s.pts.length) return '<div class="hempty">Empty board</div>';
+  const W = 300, H = 90, pm = new Map(s.pts.map(p => [p.id, p]));
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const p of s.pts) { x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x + W); y1 = Math.max(y1, p.y + H); }
+  const m = 40, vw = Math.max(x1 - x0 + 2 * m, 600), vh = Math.max(y1 - y0 + 2 * m, 360), ox = x0 - m - (vw - (x1 - x0 + 2 * m)) / 2, oy = y0 - m - (vh - (y1 - y0 + 2 * m)) / 2;
+  const line = s.pts.filter(p => p.p && pm.has(p.p)).map(p => { const a = pm.get(p.p); return `<line x1="${a.x + W / 2}" y1="${a.y + H / 2}" x2="${p.x + W / 2}" y2="${p.y + H / 2}"/>`; }).join('');
+  const box = s.pts.map(p => `<rect class="${p.t === 'q' ? 'tq' : p.t === 't' ? 'tt' : 'tc' + (p.c % 4)}" x="${p.x}" y="${p.y}" width="${W}" height="${H}" rx="18"/>`).join('');
+  return `<svg viewBox="${ox} ${oy} ${vw} ${vh}" preserveAspectRatio="xMidYMid meet" aria-hidden="true"><g class="tl">${line}</g>${box}</svg>`;
+}
+async function loadSums() {
+  const all = Store.db ? await Store.tx('boards', 'readonly', s => s.getAll()).catch(() => []) : [...Store.mem.boards.values()];
+  sums = new Map(all.map(b => [b.id, summarize(b)]));
+  sums.set(board.id, summarize(board));                      // the open board, as it is right now
+}
+function renderHome() {
+  const pins = new Set(PINS()), cols = COLS(), q = homeQ.trim().toLowerCase();
+  const list = [...sums.values()].filter(s => !q || s.text.includes(q)).sort((a, b) => (pins.has(b.id) - pins.has(a.id)) || b.updated - a.updated);
+  const card = s => {
+    const tag = TAGS[cols[s.id] | 0], d = s.updated ? new Date(s.updated).toLocaleDateString(undefined, { day: 'numeric', month: 'short' }) : 'new';
+    const foot = homeConfirm === s.id ? '<span class="hask">Delete this board and its files?</span><button class="mini danger" data-yes>Delete</button><button class="mini" data-no>Keep</button>'
+      : `<button class="mini" data-pin aria-pressed="${pins.has(s.id)}">${pins.has(s.id) ? 'Unpin' : 'Pin'}</button><button class="mini" data-col>Colour</button><button class="mini" data-del>Delete</button>`;
+    return `<article class="hcard${s.id === board.id ? ' cur' : ''}" data-id="${esc(s.id)}"${tag ? ` style="--tag:var(${tag})"` : ''}>
+      <button class="hopen" data-open aria-label="Open ${esc(s.title)}"><div class="hthumb">${thumb(s)}${pins.has(s.id) ? '<span class="hbadge">Pinned</span>' : ''}${s.id === board.id ? '<span class="hbadge now">Open now</span>' : ''}</div>
+      <div class="htitle">${esc(s.title)}</div><div class="hmeta">${s.q} ${s.q === 1 ? 'question' : 'questions'} · ${s.n} ${s.n === 1 ? 'note' : 'notes'} · ${esc(d)}</div></button>
+      <div class="hfoot">${foot}</div></article>`;
+  };
+  $('#hgrid').innerHTML = `<button class="hnew" id="hnew"><span>+</span>New board</button>` + list.map(card).join('') + (q && !list.length ? `<p class="hnone">No boards match “${esc(homeQ.trim())}”.</p>` : '');
+}
+function renderBoards() { if (!$('#home').hidden) loadSums().then(renderHome); }
+async function openHome() {
+  if (saveT) saveNow(); await chain;                         // so this board's own picture is up to date
+  closePanels(); closeSheet(); homeQ = ''; $('#hq').value = ''; homeConfirm = null;
+  await loadSums(); renderHome(); $('#home').hidden = false;
+}
+function closeHome() { homeConfirm = null; $('#home').hidden = true; }
+$('#hq').addEventListener('input', e => { homeQ = e.target.value; renderHome(); });
+$('#hback').addEventListener('click', closeHome);
+$('#hgrid').addEventListener('click', e => {
+  if (e.target.closest('#hnew')) { if (saveT) saveNow(); show(BB.newBoard()); return; }
+  const r = e.target.closest('.hcard'); if (!r) return; const id = r.dataset.id;
+  if (e.target.closest('[data-open]')) { if (id !== board.id) openBoard(id); else closeHome(); }
+  else if (e.target.closest('[data-pin]')) { const p = PINS(); LS.set('bb2:pins', p.includes(id) ? p.filter(x => x !== id) : [...p, id]); renderHome(); }
+  else if (e.target.closest('[data-col]')) { const c = COLS(); c[id] = ((c[id] | 0) + 1) % TAGS.length; LS.set('bb2:cols', c); renderHome(); }
+  else if (e.target.closest('[data-del]')) { homeConfirm = id; renderHome(); }
+  else if (e.target.closest('[data-no]')) { homeConfirm = null; renderHome(); }
+  else if (e.target.closest('[data-yes]')) { homeConfirm = null; deleteBoard(id); }
 });
 async function deleteBoard(id) {
-  const r = id === board.id ? serial(board) : await Store.get(id);
-  boards = boards.filter(b => b.id !== id);
+  const r = id === board.id ? serial(board) : await Store.get(id), onHome = !$('#home').hidden;
+  boards = boards.filter(b => b.id !== id); sums.delete(id); LS.set('bb2:pins', PINS().filter(x => x !== id)); { const c = COLS(); delete c[id]; LS.set('bb2:cols', c); }
   if (r) await Store.delAssets(Object.keys(r.assets || {}));
   const fid = Drive.conf.files[id];
   if (fid) { Drive.conf.trash = [...(Drive.conf.trash || []), fid]; delete Drive.conf.files[id]; delete Drive.conf.sync[id]; Drive.save(); if (Drive.live()) driveChain = driveChain.then(driveTrashPending).catch(() => {}); }
   await Store.del(id);
   if (id === board.id) { clearTimeout(saveT); saveT = 0; if (boards[0]) await openBoard(boards[0].id); else show(BB.newBoard()); }
-  renderBoards(); toast('Board deleted');
+  if (onHome) await openHome(); toast('Board deleted');
 }
-function closePanels() { $('#boardsP').classList.remove('open'); $('#moreP').classList.remove('open'); }
-$('#boardsB').addEventListener('click', () => { const o = $('#boardsP').classList.contains('open'); closePanels(); if (!o) { renderBoards(); $('#boardsP').classList.add('open'); } });
+function closePanels() { $('#moreP').classList.remove('open'); }
+$('#boardsB').addEventListener('click', openHome);
 $('#moreB').addEventListener('click', () => { const o = $('#moreP').classList.contains('open'); closePanels(); if (!o) $('#moreP').classList.add('open'); });
-$('#newB').addEventListener('click', () => { if (saveT) saveNow(); show(BB.newBoard()); closePanels(); });
 $('#title').addEventListener('input', e => { board.title = e.target.value.slice(0, 80) || 'Untitled board'; saveSoon(); });
 $('#tidyB').addEventListener('click', () => { render(); BB.tidy(board, hh, O); render(); fit(); });
 $('#fitB').addEventListener('click', fit);
@@ -934,7 +983,7 @@ $('#newT').addEventListener('click', () => openEdit('new-thought'));
 $('#zIn').addEventListener('click', () => zoomAt(1.2, innerWidth / 2, innerHeight / 2));
 $('#zOut').addEventListener('click', () => zoomAt(1 / 1.2, innerWidth / 2, innerHeight / 2));
 $('#zl').addEventListener('click', () => zoomAt(1 / board.view.k, innerWidth / 2, innerHeight / 2));
-$('#delCur').addEventListener('click', () => { closePanels(); renderBoards(); $('#boardsP').classList.add('open'); const r = $(`#blist .brow[data-id="${board.id}"]`); if (r) r.querySelector('[data-del]').click(); });
+$('#delCur').addEventListener('click', async () => { await openHome(); homeConfirm = board.id; renderHome(); });
 const slug = s => (String(s || 'board').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'board').slice(0, 50);
 $('#exportB').addEventListener('click', async () => {
   closePanels(); if (!window.JSZip) { toast('Export needs the zip library, which did not load.'); return; }
@@ -961,9 +1010,33 @@ $('#copyB').addEventListener('click', () => { closePanels(); copyText(JSON.strin
 let installEv = null;
 addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEv = e; $('#installB').hidden = false; });
 $('#installB').addEventListener('click', async () => { closePanels(); if (installEv) { installEv.prompt(); await installEv.userChoice.catch(() => {}); installEv = null; $('#installB').hidden = true; } });
-document.addEventListener('keydown', e => { if (e.key !== 'Escape') return; if (!$('#dlg').hidden) hide('#dlg'); else if (!$('#ov').hidden) $('#ovX').click(); else if (linkFrom) endLink(); else if (document.querySelector('.sheet.open')) closeSheet(); else closePanels(); });
+document.addEventListener('keydown', e => { if (e.key !== 'Escape') return; if (!$('#dlg').hidden) hide('#dlg'); else if (!$('#ov').hidden) $('#ovX').click(); else if (!$('#home').hidden) closeHome(); else if (linkFrom) endLink(); else if (document.querySelector('.sheet.open')) closeSheet(); else closePanels(); });
 addEventListener('pagehide', () => { if (saveT) saveNow(); });
 document.addEventListener('visibilitychange', () => { if (document.hidden && saveT) saveNow(); });
+
+/* ---------- updates ---------- */
+/* VERSION goes up with every release, together with the cache name in sw.js (bb-vN). */
+const VERSION = 6;
+let updateReady = false;
+(function updates() {
+  if (!('serviceWorker' in navigator) || location.protocol !== 'https:' || window.self !== window.top) return;
+  const hadSW = !!navigator.serviceWorker.controller;
+  $('#updB').hidden = false; $('#verT').textContent = 'Version ' + VERSION;
+  const reloadNow = () => { if (saveT) saveNow(); setTimeout(() => location.reload(), 200); };
+  navigator.serviceWorker.addEventListener('controllerchange', () => {     // a newer version has just taken over: the page you see is still the old one
+    if (!hadSW || updateReady) return; updateReady = true; $('#updT').textContent = 'Reload to use the new version'; toast('A new version is ready.', 'Reload', reloadNow);
+  });
+  $('#updB').addEventListener('click', async () => {
+    if (updateReady) { reloadNow(); return; }
+    closePanels(); toast('Checking for updates…');
+    try {
+      const reg = await navigator.serviceWorker.getRegistration(); if (!reg) throw 0;
+      await reg.update();
+      if (reg.installing || reg.waiting) toast('Downloading the new version…');
+      else toast(`You have the latest version (${VERSION}).`);
+    } catch (e) { toast(navigator.onLine === false ? 'You are offline, so updates cannot be checked.' : 'Could not check for updates. Try again in a moment.'); }
+  });
+})();
 
 /* ---------- start ---------- */
 (async () => {

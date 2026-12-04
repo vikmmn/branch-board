@@ -30,7 +30,6 @@
   <div class="pill"><button id="pasteB">Paste</button><button id="tidyB">Tidy</button><button id="fitB">Fit</button><button id="moreB" aria-haspopup="true">More</button></div>
 </div>
 
-<div class="panel" id="boardsP"><div class="phead">Your boards</div><div id="blist"></div><hr><button class="row" id="newB">New board</button></div>
 <div class="panel" id="moreP">
   <div class="phead" id="saved2">Saved on this device</div>
   <button class="row" id="exportB">Export board file (.branchboard)</button>
@@ -39,9 +38,15 @@
   <button class="row" id="appsB">AI apps and models</button>
   <button class="row" id="driveB">Google Drive sync</button>
   <button class="row" id="installB" hidden>Install app</button>
+  <button class="row" id="updB" hidden><span id="updT">Check for updates</span><small id="verT"></small></button>
   <hr><button class="row danger" id="delCur">Delete this board</button>
 </div>
 <input type="file" id="importF" accept=".branchboard,.zip,.json,application/json,application/zip" hidden>
+
+<section id="home" hidden aria-label="Your boards">
+  <div class="hbar"><h2>Your boards</h2><input id="hq" type="search" placeholder="Search boards" aria-label="Search boards" autocomplete="off"><span class="saved" id="saved3"></span><button class="ghost" id="hback">Back to board</button></div>
+  <div id="hgrid"></div>
+</section>
 
 <div id="notice" hidden></div>
 <div class="flash" id="banner"><span id="bannerT"></span><button id="bannerB">Cancel</button></div>
