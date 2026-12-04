@@ -691,6 +691,8 @@ $('#appsB').addEventListener('click', openApps);
 
 /* ---------- Google Drive (hosted version only) ---------- */
 const DAPI = 'https://www.googleapis.com/drive/v3', DUP = 'https://www.googleapis.com/upload/drive/v3';
+/* The Google client ID is public by design (it only names this app, it is not a password), so every device uses it and nobody has to type one. */
+const DEFAULT_CLIENT = '1074271280862-t6ao4br7rr8m0b302t9q2444ft198he0.apps.googleusercontent.com';
 const Drive = {
   token: null, exp: 0, conf: Object.assign({ client: '', folder: '', folderName: '', files: {}, sync: {}, signed: false }, LS.get('bb2:drive') || {}),
   save() { LS.set('bb2:drive', this.conf); },
@@ -737,6 +739,7 @@ const Drive = {
     return (await this.json(`${DAPI}/files?q=${q}&fields=files(id,name,version,appProperties)&pageSize=200`)).files || [];
   }
 };
+if (!Drive.conf.client) Drive.conf.client = DEFAULT_CLIENT;
 let driveT = 0, driveChain = Promise.resolve(), driveNagged = false, driveBusy = false;
 function driveSoon() { clearTimeout(driveT); driveT = setTimeout(() => { const b = board; driveChain = driveChain.then(() => drivePush(b)).catch(driveErr); }, 2500); }
 function driveErr(e) {
@@ -1177,10 +1180,17 @@ setInterval(() => connTick(), 60000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) connTick(); });
 addEventListener('online', () => connTick());
 setTimeout(() => connTick(), 4000);
+/* First time on a device: offer Drive sync with one tap (Google's sign-in window needs a tap, so it cannot start by itself). Asked once per device. */
+setTimeout(() => {
+  if (Drive.on() || LS.get('bb2:driveAsk') || !Drive.conf.client || navigator.onLine === false) return;
+  LS.set('bb2:driveAsk', 1);
+  banner('Keep your boards in sync with Google Drive?', 'Connect', () => { hide('#banner'); driveConnect(); });
+  setTimeout(() => { if ($('#bannerB').textContent === 'Connect') hide('#banner'); }, 30000);
+}, 6000);
 
 /* ---------- updates ---------- */
 /* VERSION goes up with every release, together with the cache name in sw.js (bb-vN). */
-const VERSION = 10;
+const VERSION = 11;
 let updateReady = false;
 $('#hverT').textContent = 'Branch Board version ' + VERSION;
 (function updates() {
