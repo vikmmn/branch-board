@@ -418,54 +418,92 @@ $('#send').addEventListener('click', () => {
   const ids = ls.map(text => { const id = BB.rid(); board.nodes[id] = { id, t: 'q', p: pid, x: 0, y: 0, text, quote, status: 'waiting', mode: fu ? 'followup' : 'full', sent: sentFor(text) }; return id; });
   comp = null; closeSheet(); ta.value = ''; sel = null;
   render(); BB.place(board, pid, ids, hh, O); render(); ensureVisible(pid ? [pid, ...ids] : ids);
-  if (Ask.auto() && Ask.key()) ids.reduce((p, id) => p.then(() => askClaude(id)), Promise.resolve());
+  if (Ask.auto() && Ask.key()) ids.reduce((p, id) => p.then(() => askAI(id)), Promise.resolve());
   else if (ids.length === 1) copyPrompt(ids[0]); else toast(`Added ${ids.length} questions. Copy each prompt from its card.`);
   saveSoon();
 });
 
 
-/* ---------- Ask Claude here (direct API) ---------- */
-const Ask = { key: () => LS.get('bb2:akey') || '', model: () => LS.get('bb2:amodel') || 'claude-sonnet-5-5', auto: () => !!LS.get('bb2:aauto'), busy: new Set() };
+/* ---------- Ask AI here (direct API: Gemini free tier, Groq free tier, or Claude) ---------- */
+const PROV = {
+  gemini: { name: 'Gemini', model: 'gemini-flash-latest', hint: 'AIza...', url: 'aistudio.google.com/apikey', free: true },
+  groq: { name: 'Groq', model: 'openai/gpt-oss-120b', hint: 'gsk_...', url: 'console.groq.com/keys', free: true },
+  claude: { name: 'Claude', model: 'claude-sonnet-5-5', hint: 'sk-ant-...', url: 'console.anthropic.com', free: false }
+};
+const Ask = {
+  prov: () => LS.get('bb2:aprov') || 'gemini',
+  key: p => (LS.get('bb2:akeys') || {})[p || Ask.prov()] || '',
+  model: p => (LS.get('bb2:amodels') || {})[p || Ask.prov()] || PROV[p || Ask.prov()].model,
+  auto: () => !!LS.get('bb2:aauto'), busy: new Set(),
+  setKey(p, k) { const o = LS.get('bb2:akeys') || {}; if (k) o[p] = k; else delete o[p]; LS.set('bb2:akeys', o); },
+  setModel(p, m) { const o = LS.get('bb2:amodels') || {}; if (m && m !== PROV[p].model) o[p] = m; else delete o[p]; LS.set('bb2:amodels', o); }
+};
 function addReplyCards(qid, text) {
   const specs = BB.split(text, { lexer }); if (!specs.length || !board.nodes[qid]) return 0;
   const q = board.nodes[qid]; q.status = 'answered'; bump(q);
   const ids = specs.slice(0, 60).map((s, i) => { const id = BB.rid(); board.nodes[id] = { id, t: 'card', p: qid, x: 0, y: 0, kind: s.kind, title: String(s.title || '').slice(0, 200), content: s.content || '', lang: s.lang || '', next: (s.next || []).slice(0, 4), c: i % 4 }; return id; });
   render(); BB.place(board, qid, ids, hh, O); render(); ensureVisible([qid, ...ids]); saveSoon(); return ids.length;
 }
-async function askClaude(qid) {
+/* One request to the chosen provider; returns the reply text. */
+async function callAI(p, key, model, text, signal) {
+  let r, j;
+  if (p === 'gemini') {
+    r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent', { method: 'POST', signal, headers: { 'content-type': 'application/json', 'x-goog-api-key': key }, body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text }] }] }) });
+    j = await r.json().catch(() => ({}));
+    if (r.ok) return ((((j.candidates || [])[0] || {}).content || {}).parts || []).map(x => x.text || '').join('\n').trim();
+  } else if (p === 'groq') {
+    r = await fetch('https://api.groq.com/openai/v1/chat/completions', { method: 'POST', signal, headers: { 'content-type': 'application/json', authorization: 'Bearer ' + key }, body: JSON.stringify({ model, max_tokens: 4096, messages: [{ role: 'user', content: text }] }) });
+    j = await r.json().catch(() => ({}));
+    if (r.ok) return String((((j.choices || [])[0] || {}).message || {}).content || '').trim();
+  } else {
+    r = await fetch('https://api.anthropic.com/v1/messages', { method: 'POST', signal, headers: { 'content-type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' }, body: JSON.stringify({ model, max_tokens: 4096, messages: [{ role: 'user', content: text }] }) });
+    j = await r.json().catch(() => ({}));
+    if (r.ok) return (j.content || []).filter(b => b.type === 'text').map(b => b.text).join('\n').trim();
+  }
+  const m = String((j.error && (j.error.message || j.error)) || ''), st = r.status, nm = PROV[p].name;
+  throw new Error(st === 401 || st === 403 || (st === 400 && /api key|API_KEY/i.test(m)) ? `${nm} did not accept the key. Check it in More, Ask AI here.`
+    : st === 429 || st === 529 ? `${nm} is busy or today's free limit is used up. Try again in a minute, or switch to another AI in More, Ask AI here.`
+    : st === 413 ? 'This branch is too long for the free limit. Ask from a card nearer the top, or switch to another AI.'
+    : st === 404 ? `${nm} does not know the model "${model}". Change it in More, Ask AI here.` : `${nm} could not answer (${st}).`);
+}
+async function askAI(qid) {
   const q = board.nodes[qid]; if (!q || Ask.busy.has(qid)) return;
-  if (!Ask.key()) { openKey(); return; }
+  const p = Ask.prov(); if (!Ask.key(p)) { openKey(); return; }
   const mode = q.mode; q.mode = 'full'; const { text, attach } = BB.buildPrompt(board, qid); q.mode = mode;   // no earlier chat exists over the API, so always the full prompt
-  Ask.busy.add(qid); q.status = 'waiting'; render(); toast(attach.length ? 'Asking Claude (attached images and files are not sent this way)…' : 'Asking Claude…');
+  Ask.busy.add(qid); q.status = 'waiting'; render(); toast(`Asking ${PROV[p].name}…` + (attach.length ? ' (attached images and files are not sent this way)' : ''));
   const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 170000);
   try {
-    const r = await fetch('https://api.anthropic.com/v1/messages', { method: 'POST', signal: ctl.signal,
-      headers: { 'content-type': 'application/json', 'x-api-key': Ask.key(), 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' },
-      body: JSON.stringify({ model: Ask.model(), max_tokens: 4096, messages: [{ role: 'user', content: text }] }) });
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok) { const m = (j.error && j.error.message) || ''; throw new Error(r.status === 401 ? 'The API key was not accepted. Check it in More, Ask Claude here.' : r.status === 429 || r.status === 529 ? 'Claude is busy or the limit was reached. Try again in a minute.' : r.status === 400 && /credit|balance/i.test(m) ? 'The API account has no credit left.' : 'Claude could not answer (' + r.status + ').'); }
-    const reply = (j.content || []).filter(b => b.type === 'text').map(b => b.text).join('\n').trim();
+    const reply = await callAI(p, Ask.key(p), Ask.model(p), text, ctl.signal);
     const n = addReplyCards(qid, reply);
-    if (!n) throw new Error('Claude sent an empty reply.');
-    const qq = board.nodes[qid]; if (qq) { qq.sent = { app: 'Claude (here)', level: '', model: Ask.model(), effort: '', chat: '' }; bump(qq); render(); saveSoon(); }
-    toast(`Claude answered with ${n} card${n > 1 ? 's' : ''}.`);
-  } catch (e) { toast(e.name === 'AbortError' ? 'Claude took too long. Try again.' : (e.message && !/fetch|network/i.test(e.message) ? e.message : 'Could not reach Claude. Check the connection.')); }
-  finally { clearTimeout(t); Ask.busy.delete(qid); if (board.nodes[qid] && board.nodes[qid].status === 'waiting') render(); }
+    if (!n) throw new Error(`${PROV[p].name} sent an empty reply.`);
+    const qq = board.nodes[qid]; if (qq) { qq.sent = { app: PROV[p].name + ' (here)', level: '', model: Ask.model(p), effort: '', chat: '' }; bump(qq); render(); saveSoon(); }
+    toast(`${PROV[p].name} answered with ${n} card${n > 1 ? 's' : ''}.`);
+  } catch (e) { toast(e.name === 'AbortError' ? 'The AI took too long. Try again.' : (e.message && !/fetch|network|load failed/i.test(e.message) ? e.message : 'Could not reach the AI. Check the connection.')); }
+  finally { clearTimeout(t); Ask.busy.delete(qid); const n = board.nodes[qid]; if (n && n.status === 'waiting') { n.status = 'waiting'; render(); } }
+}
+function keyFill() {
+  const p = $('#kProv').value, P = PROV[p];
+  $('#kIn').value = ''; $('#kIn').placeholder = Ask.key(p) ? 'A key is saved. Paste a new one to replace it.' : P.hint;
+  $('#kModel').value = Ask.model(p); $('#kOff').hidden = !Ask.key(p);
+  $('#kHelp').innerHTML = (P.free ? 'Free, no card. ' : 'Paid per use. ') + `Get a key at <b>${P.url}</b>.`;
 }
 function openKey() {
-  $('#kIn').value = ''; $('#kIn').placeholder = Ask.key() ? 'A key is saved. Paste a new one to replace it.' : 'sk-ant-...';
-  $('#kModel').value = Ask.model(); $('#kAuto').checked = Ask.auto(); $('#kOff').hidden = !Ask.key();
-  $('#kStatus').textContent = Ask.key() ? 'On. The Ask Claude here button works in the prompt sheet.' : 'Off. Add a key to turn it on.';
+  $('#kProv').value = Ask.prov(); $('#kAuto').checked = Ask.auto(); keyFill();
+  $('#kStatus').textContent = Ask.key() ? `On, using ${PROV[Ask.prov()].name}. Use the Ask AI here button in the prompt sheet.` : 'Off. Add a key to turn it on.';
   closePanels(); openSheet('#ks');
 }
 $('#keyB').addEventListener('click', openKey);
+$('#kProv').addEventListener('change', keyFill);
 $('#kGo').addEventListener('click', () => {
-  const v = $('#kIn').value.trim(); if (v && !/^sk-ant-[\w-]{20,}$/.test(v)) { toast('That does not look like an Anthropic key (it starts with sk-ant-).'); return; }
-  if (v) LS.set('bb2:akey', v); LS.set('bb2:amodel', $('#kModel').value); LS.set('bb2:aauto', $('#kAuto').checked && !!Ask.key());
-  closeSheet(); toast(Ask.key() ? 'Saved. Ask Claude here is on.' : 'Add a key first.');
+  const p = $('#kProv').value, v = $('#kIn').value.trim();
+  if (v && v.length < 20) { toast('That key looks too short. Copy the whole key.'); return; }
+  if (v) Ask.setKey(p, v);
+  if (!Ask.key(p)) { toast('Paste a key first.'); return; }
+  Ask.setModel(p, $('#kModel').value.trim()); LS.set('bb2:aprov', p); LS.set('bb2:aauto', $('#kAuto').checked);
+  closeSheet(); toast(`Saved. Ask AI here is on, using ${PROV[p].name}.`);
 });
-$('#kOff').addEventListener('click', () => { try { localStorage.removeItem('bb2:akey'); localStorage.removeItem('bb2:aauto'); } catch (e) {} closeSheet(); toast('Key removed from this device.'); });
-$('#psAsk').addEventListener('click', () => { const id = promptId; closeSheet(); askClaude(id); });
+$('#kOff').addEventListener('click', () => { const p = $('#kProv').value; Ask.setKey(p, ''); if (!Ask.key()) LS.set('bb2:aauto', false); closeSheet(); toast(`${PROV[p].name} key removed from this device.`); });
+$('#psAsk').addEventListener('click', () => { const id = promptId; closeSheet(); askAI(id); });
 
 /* Prompt */
 function copyPrompt(id) {

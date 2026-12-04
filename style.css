@@ -107,7 +107,7 @@ hr{border:0;border-top:1px solid var(--line);margin:4px 6px}
 .from{font-size:14px;color:var(--muted);flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.from b{color:var(--ink)}
 textarea{width:100%;min-height:96px;font:16px/1.45 Figtree,system-ui,sans-serif;color:var(--ink);background:var(--bg);border:1.5px solid var(--line);border-radius:12px;padding:10px 12px;resize:vertical}
 #pt{min-height:150px}#psT{min-height:200px;font:13px/1.45 ui-monospace,Menlo,monospace}#esT{min-height:220px}
-input[type=text],input:not([type]){font:16px Figtree,system-ui,sans-serif;color:var(--ink);background:var(--bg);border:1.5px solid var(--line);border-radius:10px;padding:8px 10px;width:100%}
+input[type=text],input[type=password],input:not([type]){font:16px Figtree,system-ui,sans-serif;color:var(--ink);background:var(--bg);border:1.5px solid var(--line);border-radius:10px;padding:8px 10px;width:100%}
 .field{margin:8px 0}.field label{display:block;font-size:13px;color:var(--muted);margin-bottom:4px}.field small{font-size:12px}
 .check{display:flex;gap:8px;align-items:center;font-size:14px;margin:8px 0}.check input{width:20px;height:20px}
 .quotebox{display:flex;gap:8px;align-items:flex-start;margin-bottom:8px}.quotebox blockquote{flex:1;margin:0;padding:4px 10px;border-left:3px solid var(--acc);font-size:14px;color:var(--muted);max-height:96px;overflow:auto;white-space:pre-wrap}
