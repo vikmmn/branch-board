@@ -842,6 +842,7 @@ async function driveSync() {
   // it is left here untouched, not re-uploaded, so a deletion is never undone behind your back.
   for (const lb of boards) if (!seen.has(lb.id) && !Drive.conf.sync[lb.id]) { const r = lb.id === board.id ? board : await Store.get(lb.id).then(x => x && BB.clean(x)); if (r) { delete Drive.conf.files[lb.id]; await uploadBoard(r); } }
   if (board.updated && !seen.has(board.id) && !Drive.conf.sync[board.id] && !boards.some(x => x.id === board.id)) { delete Drive.conf.files[board.id]; await uploadBoard(board); }
+  await connSetupSync().catch(() => {});                                       // the connector address follows you between devices
   boards.sort((a, c) => c.updated - a.updated); renderBoards(); if (!saveT) setSaved('Saved to Google Drive');
 }
 /* The background check: about once a minute while the page is visible and online, and the moment you come back to it. */
@@ -1138,6 +1139,22 @@ async function connTick(force) {
   } catch (e) { Conn.err = e && (e.status === 404 || e.status === 503) ? 'The address or secret is not right.' : 'Could not reach the connector.'; }
   finally { Conn.busy = false; if ($('#cs').classList.contains('open')) connStatus(); }
 }
+/* The connector address and secret travel with Google Drive, so a new device that is already signed in to Drive turns the connector on by itself.
+   It sits in your own Branch Board folder (this app's files only). A device where you pressed Off keeps its own choice and is never switched back on. */
+async function connSetupSync() {
+  if (!Drive.live()) return;
+  const q = encodeURIComponent(`'${Drive.conf.folder}' in parents and appProperties has { key='bbc' and value='1' } and trashed=false`);
+  const f = ((await Drive.json(`${DAPI}/files?q=${q}&fields=files(id)&pageSize=1`)).files || [])[0];
+  if (Conn.live() && (!f || Drive.conf.connSent !== Conn.conf.url + '|' + Conn.conf.secret)) {
+    const meta = { name: 'claude-connector.json', appProperties: { bbc: '1' } }; if (!f) meta.parents = [Drive.conf.folder];
+    await Drive.upload(f && f.id, meta, new Blob([JSON.stringify({ url: Conn.conf.url, secret: Conn.conf.secret })], { type: 'application/json' }));
+    Drive.conf.connSent = Conn.conf.url + '|' + Conn.conf.secret; Drive.save();
+  } else if (f && !Conn.conf.secret) {
+    let j; try { j = JSON.parse(await (await Drive.blob(f.id)).text()); } catch (e) { return; }
+    if (!j || !/^https:\/\//.test(j.url || '') || String(j.secret || '').length < 16) return;
+    Conn.conf = { url: j.url, secret: j.secret, on: true }; Conn.save(); Drive.conf.connSent = j.url + '|' + j.secret; Drive.save(); connStatus(); connTick(true); toast('Claude connector turned on from your Drive.');
+  }
+}
 function connStatus() {
   const t = !Conn.conf.on ? 'Off. Nothing is collected or sent while it is off.' : Conn.err ? Conn.err : `On. ${Conn.last ? 'Last checked ' + new Date(Conn.last).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Checking…'}${Conn.got ? ` · ${Conn.got} item${Conn.got > 1 ? 's' : ''} added this session` : ''}${Conn.waiting ? ` · ${Conn.waiting} waiting for a board to sync` : ''}.`;
   $('#cStatus').textContent = t; $('#cOff').hidden = !Conn.conf.on;
@@ -1163,7 +1180,7 @@ setTimeout(() => connTick(), 4000);
 
 /* ---------- updates ---------- */
 /* VERSION goes up with every release, together with the cache name in sw.js (bb-vN). */
-const VERSION = 9;
+const VERSION = 10;
 let updateReady = false;
 $('#hverT').textContent = 'Branch Board version ' + VERSION;
 (function updates() {

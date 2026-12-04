@@ -5,7 +5,7 @@ import FDBKeyRange from 'fake-indexeddb/lib/FDBKeyRange';
 import { fileURLToPath } from 'node:url';
 const REPO = fileURLToPath(new URL('../../../', import.meta.url)).replace(/\/$/, '');
 export const sleep = ms => new Promise(r => setTimeout(r, ms));
-export async function boot({ fetchImpl, seed, idb: given, pre }) {
+export async function boot({ fetchImpl, seed, idb: given, pre, patch }) {
   let html = fs.readFileSync(REPO + '/index.html', 'utf8').replace(/<script[^>]*>[\s\S]*?<\/script>/g, '');
   const idb = given || new FDBFactory();
   const dom = new JSDOM(html, { url: 'https://vikmmn.github.io/branch-board/', pretendToBeVisual: true, runScripts: 'outside-only', beforeParse(w) {
@@ -23,7 +23,7 @@ export async function boot({ fetchImpl, seed, idb: given, pre }) {
   w.eval(fs.readFileSync(REPO + '/core.js', 'utf8'));
   if (seed) await seed(w, idb);
   const errs = []; w.addEventListener('error', e => errs.push(String(e.message)));
-  w.eval(fs.readFileSync(REPO + '/app.js', 'utf8'));
+  w.eval(patch ? patch(fs.readFileSync(REPO + '/app.js', 'utf8')) : fs.readFileSync(REPO + '/app.js', 'utf8'));
   await sleep(300);
   return { w, idb, errs, dom };
 }
