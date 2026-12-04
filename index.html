@@ -13,6 +13,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&family=Kalam:wght@700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="style.css">
+<script src="bug.js"></script>
 </head>
 <body>
 <div id="vp"><div id="world"><svg id="edges" aria-hidden="true"></svg><div id="nodes"></div></div></div>
@@ -24,7 +25,7 @@
 </div></div>
 
 <div class="bar">
-  <div class="pill"><button id="boardsB" aria-haspopup="true">Boards</button><input id="title" aria-label="Board title" maxlength="80"></div>
+  <div class="pill"><button id="boardsB" aria-label="All boards"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" style="margin-right:5px;vertical-align:-2px"><rect x="1.5" y="1.5" width="5.5" height="5.5" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.7"/><rect x="9" y="1.5" width="5.5" height="5.5" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.7"/><rect x="1.5" y="9" width="5.5" height="5.5" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.7"/><rect x="9" y="9" width="5.5" height="5.5" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.7"/></svg>Boards</button><input id="title" aria-label="Board title" maxlength="80"></div>
   <div class="grow"></div>
   <span class="saved" id="saved">Saved on this device</span>
   <div class="pill"><button id="pasteB">Paste</button><button id="tidyB">Tidy</button><button id="fitB">Fit</button><button id="moreB" aria-haspopup="true">More</button></div>
@@ -46,6 +47,7 @@
 <section id="home" hidden aria-label="Your boards">
   <div class="hbar"><h2>Your boards</h2><input id="hq" type="search" placeholder="Search boards" aria-label="Search boards" autocomplete="off"><span class="saved" id="saved3"></span><button class="ghost" id="hback">Back to board</button></div>
   <div id="hgrid"></div>
+  <p class="hver"><span id="hverT"></span><button class="mini" id="hupd" hidden>Check for updates</button></p>
 </section>
 
 <div id="notice" hidden></div>
@@ -53,7 +55,7 @@
 <div class="flash" id="toast"><span id="toastT"></span><button id="toastB">Undo</button></div>
 <button id="selB" hidden>Branch from selection</button>
 
-<div class="fabs"><button class="fab" id="newQ">New question</button><button class="fab alt" id="newT">Add thought</button><button class="fab alt" id="newL">Chat link</button></div>
+<div class="fabs"><button class="fab" id="newQ">New question</button><button class="fab alt" id="newT"><span class="lg">Add </span>thought</button><button class="fab alt" id="newL">Chat link</button></div>
 <div class="pill zoom"><button id="zOut" aria-label="Zoom out">−</button><button id="zl" aria-label="Reset zoom">100%</button><button id="zIn" aria-label="Zoom in">+</button></div>
 
 <!-- Ask -->

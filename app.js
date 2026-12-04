@@ -195,7 +195,9 @@ async function renderPdf(canvas, n, el) {
 let ctxIds = new Set();
 const nodeClass = n => ['node', n.t === 'q' ? 'q' : n.t === 't' ? 'thought' : 'card k-' + n.kind, n.t === 'q' && n.status === 'waiting' ? 'waiting' : '', sel === n.id ? 'sel' : '', ctxIds.has(n.id) ? 'ctx' : '', longs.has(n.id) ? 'long' : '', opened.has(n.id) ? 'open' : ''].filter(Boolean).join(' ');
 const ro = new ResizeObserver(es => { let ch = false; for (const e of es) { const id = e.target.dataset.id, h = e.target.offsetHeight; if (H[id] !== h) { H[id] = h; ch = true; } } if (ch) schedEdges(); });
-function render() {
+const rStats = { n: 0, last: 0, max: 0, total: 0 };
+function render() { const t = performance.now(); render0(); const d = performance.now() - t; rStats.n++; rStats.last = d; rStats.total += d; if (d > rStats.max) rStats.max = d; }
+function render0() {
   ctxIds = comp ? ctxSet(comp.parent) : new Set();
   const seen = new Set();
   for (const n of Object.values(board.nodes)) {
@@ -238,8 +240,8 @@ function ensureVisible(ids) {
 }
 function fit() {
   const ns = Object.values(board.nodes); if (!ns.length) return;
-  const b = bounds(ns), vw = innerWidth, vh = innerHeight - 150, k = Math.min(1.1, Math.max(0.2, Math.min((vw - 40) / (b.x2 - b.x1), vh / (b.y2 - b.y1))));
-  board.view = { k, x: (vw - (b.x2 - b.x1) * k) / 2 - b.x1 * k, y: 70 + (vh - (b.y2 - b.y1) * k) / 2 - b.y1 * k }; applyView(); saveSoon();
+  const b = bounds(ns), vw = innerWidth, vh = innerHeight - 200, k = Math.min(1.1, Math.max(0.2, Math.min((vw - 40) / (b.x2 - b.x1), vh / (b.y2 - b.y1))));
+  board.view = { k, x: (vw - (b.x2 - b.x1) * k) / 2 - b.x1 * k, y: 98 + (vh - (b.y2 - b.y1) * k) / 2 - b.y1 * k }; applyView(); saveSoon();
 }
 
 /* ---------- pointer ---------- */
@@ -883,7 +885,8 @@ function hide(s) { const el = $(s); el.classList.remove('open'); if (s === '#dlg
 function banner(t, btn, fn) { $('#bannerT').textContent = t; $('#bannerB').textContent = btn; $('#bannerB').onclick = fn; $('#banner').classList.add('open'); }
 let toastT = 0;
 function toast(t, btn, fn) { $('#toastT').textContent = t; const b = $('#toastB'); b.hidden = !btn; b.textContent = btn || ''; b.onclick = () => { hide('#toast'); fn && fn(); }; $('#toast').classList.add('open'); clearTimeout(toastT); toastT = setTimeout(() => hide('#toast'), 7000); }
-function notice(t) { const n = $('#notice'); n.textContent = t; n.hidden = false; }
+function notice(t) { const n = $('#notice'); n.textContent = t; n.hidden = false; n.title = 'Tap to dismiss'; clearTimeout(notice.t); notice.t = setTimeout(() => { n.hidden = true; }, 12000); }
+$('#notice').addEventListener('click', () => { $('#notice').hidden = true; });
 function overlay(html, fill) { $('#ovC').innerHTML = html; fill && fill($('#ovC')); $('#ov').hidden = false; }
 $('#ovX').addEventListener('click', () => { $('#ovC').innerHTML = ''; hide('#ov'); });
 function dialog(h, p, val, ok, okText) { $('#dlgH').textContent = h; $('#dlgP').textContent = p; $('#dlgT').value = val; $('#dlgOk').textContent = okText || 'OK'; $('#dlgOk').onclick = ok; $('#dlg').hidden = false; setTimeout(() => { $('#dlgT').focus(); if (val) $('#dlgT').select(); }, 30); }
@@ -1016,12 +1019,13 @@ document.addEventListener('visibilitychange', () => { if (document.hidden && sav
 
 /* ---------- updates ---------- */
 /* VERSION goes up with every release, together with the cache name in sw.js (bb-vN). */
-const VERSION = 6;
+const VERSION = 7;
 let updateReady = false;
+$('#hverT').textContent = 'Branch Board version ' + VERSION;
 (function updates() {
   if (!('serviceWorker' in navigator) || location.protocol !== 'https:' || window.self !== window.top) return;
   const hadSW = !!navigator.serviceWorker.controller;
-  $('#updB').hidden = false; $('#verT').textContent = 'Version ' + VERSION;
+  $('#updB').hidden = false; $('#verT').textContent = 'Version ' + VERSION; $('#hupd').hidden = false; $('#hupd').addEventListener('click', () => { closeHome(); $('#updB').click(); });
   const reloadNow = () => { if (saveT) saveNow(); setTimeout(() => location.reload(), 200); };
   navigator.serviceWorker.addEventListener('controllerchange', () => {     // a newer version has just taken over: the page you see is still the old one
     if (!hadSW || updateReady) return; updateReady = true; $('#updT').textContent = 'Reload to use the new version'; toast('A new version is ready.', 'Reload', reloadNow);
@@ -1038,6 +1042,52 @@ let updateReady = false;
   });
 })();
 
+
+/* ---------- hooks for the bug reporter (bug.js) ---------- */
+window.BBApp = {
+  version: VERSION,
+  state() {
+    const ns = Object.values(board.nodes), kinds = {};
+    for (const n of ns) { const k = n.t + (n.kind ? ':' + n.kind : ''); kinds[k] = (kinds[k] || 0) + 1; }
+    let bytes = 0; try { bytes = JSON.stringify(serial(board)).length; } catch (e) {}
+    const exp = Drive.token ? Math.round((Drive.exp - Date.now()) / 60000) : null;
+    return {
+      board: { id: board.id, title: board.title, nodes: ns.length, kinds, assets: Object.keys(board.assets || {}).length, jsonBytes: bytes, view: board.view, selected: document.querySelectorAll('.node.sel').length },
+      boardsOnDevice: boards.length, homeOpen: !$('#home').hidden,
+      open: [...document.querySelectorAll('.sheet.open, .panel.open, #ov:not([hidden]), #dlg:not([hidden])')].map(e => e.id),
+      savedText: $('#saved').textContent, notice: $('#notice').hidden ? '' : $('#notice').textContent,
+      toast: $('#toast').classList.contains('open') ? $('#toastT').textContent : '',
+      render: { count: rStats.n, lastMs: +rStats.last.toFixed(1), maxMs: +rStats.max.toFixed(1), avgMs: rStats.n ? +(rStats.total / rStats.n).toFixed(1) : 0 },
+      libs: { marked: !!window.marked, hljs: !!window.hljs, jszip: !!window.JSZip, katex: !!window.katex },
+      updateReady, storeOk: Store.ok !== false,
+      drive: { configured: Drive.on(), signedInBefore: !!Drive.conf.signed, tokenLive: Drive.live(), minutesLeft: exp, boardsSynced: Object.keys(Drive.conf.files || {}).length },
+    };
+  },
+  node(id) { const n = board.nodes[id]; return n ? { t: n.t, kind: n.kind || '', text: String(n.text || n.title || n.content || '').slice(0, 120) } : null; },
+  boardJSON() { return BB.toJSON(board); },
+  driveReady() { return Drive.on(); },
+  /* Put report files in Branch Board / Bug reports on Drive. [{name, blob}] -> names saved. */
+  async sendToDrive(files) {
+    await Drive.auth('');
+    const make = async () => {
+      if (Drive.conf.bugFolder) return Drive.conf.bugFolder;
+      const q = encodeURIComponent(`mimeType='application/vnd.google-apps.folder' and name='Bug reports' and '${Drive.conf.folder}' in parents and trashed=false`);
+      const f = (await Drive.json(`${DAPI}/files?q=${q}&fields=files(id)`)).files || [];
+      const id = f[0] ? f[0].id : (await Drive.json(`${DAPI}/files?fields=id`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'Bug reports', mimeType: 'application/vnd.google-apps.folder', parents: [Drive.conf.folder] }) })).id;
+      Drive.conf.bugFolder = id; Drive.save(); return id;
+    };
+    let fid = await make();
+    const done = [];
+    for (const f of files) {
+      try { await Drive.upload(null, { name: f.name, parents: [fid], appProperties: { bbbug: '1' } }, f.blob); }
+      catch (e) { if (e && e.status === 404 && Drive.conf.bugFolder) { delete Drive.conf.bugFolder; Drive.save(); fid = await make(); await Drive.upload(null, { name: f.name, parents: [fid], appProperties: { bbbug: '1' } }, f.blob); } else throw e; }
+      done.push(f.name);
+    }
+    return done;
+  },
+  toast,
+};
+
 /* ---------- start ---------- */
 (async () => {
   const ok = await Store.open();
@@ -1046,7 +1096,9 @@ let updateReady = false;
   boards = await Store.list().catch(() => []);
   const last = LS.get('bb2:last'); let b = null;
   for (const id of [last, boards[0] && boards[0].id]) { if (b || !id) continue; const r = await Store.get(id).catch(() => null); if (r) b = BB.clean(r); }
+  const sharing = ['title', 'text', 'url'].some(k => new URLSearchParams(location.search).has(k));
   show(b || BB.newBoard()); handleShare();
+  if (boards.length >= 2 && !sharing) openHome();                 // like Keep: with several boards, open on the boards screen
   if (Drive.on()) { loadScript('https://accounts.google.com/gsi/client').catch(() => {}); setSaved('On this device · connect Drive to sync'); toast('Sync with Google Drive?', 'Connect', driveConnect); }
   try { if ('serviceWorker' in navigator && location.protocol === 'https:' && window.self === window.top) navigator.serviceWorker.register('sw.js').catch(() => {}); } catch (e) {}
 })();

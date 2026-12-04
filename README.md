@@ -61,3 +61,13 @@ Branch Board creates a **Branch Board** folder in your Drive. It can only see th
 **Boards** (top left) opens a home screen with one card per board. Each card shows a small map of its branches, the title, how many questions and notes it has, and when it last changed. Tap a card to open it. The dashed **New board** card starts a blank board. Search looks through board titles and the words inside notes. **Pin** keeps a board at the top and **Colour** gives it a coloured edge; both are remembered on this device only. **Delete** asks first. The app still opens on the board you were last using.
 
 The app updates itself: it opens from a saved copy, fetches the newest files in the background, and tells you "A new version is ready" with a Reload button. To check by hand, open **More** and tap **Check for updates**; the version number is shown on that row. When you release a new version, raise `VERSION` in app.js and the cache name in sw.js (`bb-vN`) together.
+
+## Report a problem (bug tab)
+
+Tap the small bug tab at the top centre of any screen. Branch Board captures the screen and the app's state and performance, then you can:
+
+- **Draw** on the screenshot, **double-tap** anywhere to leave a numbered note (or use **Note** mode and tap once), and **Undo** the last mark.
+- Tap **Done**, add an overall comment, and **Send to my Drive**. The report goes to `Branch Board / Bug reports` on Google Drive as `bug-DATE-TIME-report.json`, `…-annotated.png` and `…-screenshot.png`. If Drive is not connected, use **Share…**, **Copy as text** or **Save files**.
+- Then tell Claude: "check my latest bug report". The report lists, for every note, the page element under it, plus device, viewport, load and frame timings, long tasks, memory, storage, service worker state, layout checks (overlaps, small tap targets, clipped text), visible cards, recent network calls and recent errors. The board's cards are only included if you tick the box.
+
+The screenshot library (`html2canvas.min.js`) is bundled and loaded only when you tap the tab.
