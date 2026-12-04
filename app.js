@@ -704,7 +704,7 @@ const Drive = {
     await loadScript('https://accounts.google.com/gsi/client');
     return new Promise((res, rej) => {
       const tc = google.accounts.oauth2.initTokenClient({ client_id: this.conf.client, scope: 'https://www.googleapis.com/auth/drive.file',
-        callback: r => { if (r.error) return rej(r); this.token = r.access_token; this.exp = Date.now() + (+r.expires_in || 3600) * 1000; if (!this.conf.signed) { this.conf.signed = true; this.save(); } res(this.token); },
+        callback: r => { if (r.error) return rej(r); this.token = r.access_token; this.exp = Date.now() + (+r.expires_in || 3600) * 1000; LS.set('bb2:dtok', { t: this.token, e: this.exp }); if (!this.conf.signed) { this.conf.signed = true; this.save(); } res(this.token); },
         error_callback: e => rej(e) });
       tc.requestAccessToken({ prompt });
     });
@@ -715,7 +715,7 @@ const Drive = {
   async req(url, opt = {}) {
     if (!this.live()) throw { auth: true };
     const r = await fetch(url, { ...opt, headers: { ...(opt.headers || {}), Authorization: 'Bearer ' + this.token } });
-    if (r.status === 401) { this.token = null; throw { auth: true }; }
+    if (r.status === 401) { this.token = null; LS.set('bb2:dtok', null); throw { auth: true }; }
     if (!r.ok) throw { status: r.status };
     return r;
   },
@@ -740,6 +740,7 @@ const Drive = {
   }
 };
 if (!Drive.conf.client) Drive.conf.client = DEFAULT_CLIENT;
+{ const k = LS.get('bb2:dtok'); if (k && k.t && k.e > Date.now() + 120000) { Drive.token = k.t; Drive.exp = k.e; } }   // a reload within the hour keeps the sign-in
 let driveT = 0, driveChain = Promise.resolve(), driveNagged = false, driveBusy = false;
 function driveSoon() { clearTimeout(driveT); driveT = setTimeout(() => { const b = board; driveChain = driveChain.then(() => drivePush(b)).catch(driveErr); }, 2500); }
 function driveErr(e) {
@@ -859,7 +860,7 @@ async function driveRenew() {
 function driveTick() {
   if (!Drive.on() || document.hidden || navigator.onLine === false || driveBusy) return;
   if ((!Drive.live() || Drive.near()) && Date.now() - renewT > 90000)       // the sign-in lasts about an hour: renew it quietly before it runs out
-    driveRenew().then(ok => { if (ok) driveTick(); else if (!Drive.live() && Drive.token) driveErr({ auth: true }); });
+    driveRenew().then(ok => { if (ok) driveTick(); else if (!Drive.live()) setSaved('On this device · Drive syncs on your next tap'); });
   if (!Drive.live()) return;
   if (drag && drag.moved) return;                                              // never in the middle of a drag
   driveBusy = true; driveChain = driveChain.then(driveSync).catch(driveErr).finally(() => { driveBusy = false; });
@@ -882,7 +883,7 @@ function openDrive() {
 }
 $('#driveB').addEventListener('click', () => { closePanels(); openDrive(); });
 $('#dGo').addEventListener('click', () => { const c = $('#dClient').value.trim(); if (!/\.apps\.googleusercontent\.com$/.test(c)) { toast('That doesn\'t look like a Google OAuth client ID.'); return; } if (c !== Drive.conf.client) { Drive.conf = { client: c, folder: '', folderName: '', files: {}, sync: {} }; Drive.token = null; } Drive.save(); driveConnect(); });
-$('#dOff').addEventListener('click', () => { Drive.conf = { client: Drive.conf.client, folder: '', folderName: '', files: {}, sync: {} }; Drive.token = null; Drive.save(); for (const b of Object.values(board.assets)) delete b.drive; openDrive(); setSaved('Saved on this device'); toast('Drive disconnected. Your Drive files stay where they are.'); });
+$('#dOff').addEventListener('click', () => { LS.set('bb2:dtok', null); Drive.conf = { client: Drive.conf.client, folder: '', folderName: '', files: {}, sync: {} }; Drive.token = null; Drive.save(); for (const b of Object.values(board.assets)) delete b.drive; openDrive(); setSaved('Saved on this device'); toast('Drive disconnected. Your Drive files stay where they are.'); });
 
 /* ---------- flash, overlay, dialog ---------- */
 function hide(s) { const el = $(s); el.classList.remove('open'); if (s === '#dlg' || s === '#ov') el.hidden = true; }
@@ -1190,7 +1191,7 @@ setTimeout(() => {
 
 /* ---------- updates ---------- */
 /* VERSION goes up with every release, together with the cache name in sw.js (bb-vN). */
-const VERSION = 11;
+const VERSION = 12;
 let updateReady = false;
 $('#hverT').textContent = 'Branch Board version ' + VERSION;
 (function updates() {
@@ -1270,7 +1271,13 @@ window.BBApp = {
   const sharing = ['title', 'text', 'url'].some(k => new URLSearchParams(location.search).has(k));
   show(b || BB.newBoard()); handleShare();
   if (boards.length >= 2 && !sharing) openHome();                 // like Keep: with several boards, open on the boards screen
-  if (Drive.on()) { loadScript('https://accounts.google.com/gsi/client').catch(() => {}); setSaved('On this device · connect Drive to sync'); toast('Sync with Google Drive?', 'Connect', driveConnect); }
+  if (Drive.on()) {
+    loadScript('https://accounts.google.com/gsi/client').catch(() => {});
+    // No question at startup. If the sign-in is still good, sync now. If not, renew it quietly; if the browser needs a tap for that,
+    // the first tap anywhere on the page does it (see the pointerdown handler), so you are never asked to "Connect" again.
+    if (Drive.live()) driveTick();
+    else { setSaved('On this device · syncing soon'); driveRenew().then(ok => { if (ok) driveTick(); }); }
+  }
   try { if ('serviceWorker' in navigator && location.protocol === 'https:' && window.self === window.top) navigator.serviceWorker.register('sw.js').catch(() => {}); } catch (e) {}
 })();
 }
