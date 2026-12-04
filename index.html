@@ -38,6 +38,7 @@
   <button class="row" id="copyB">Copy board as JSON</button>
   <button class="row" id="appsB">AI apps and models</button>
   <button class="row" id="driveB">Google Drive sync</button>
+  <button class="row" id="connB">Claude connector</button>
   <button class="row" id="installB" hidden>Install app</button>
   <button class="row" id="updB" hidden><span id="updT">Check for updates</span><small id="verT"></small></button>
   <hr><button class="row danger" id="delCur">Delete this board</button>
@@ -136,6 +137,16 @@
   <div class="field"><label for="dClient">Google OAuth client ID <small>(one-time setup, steps in the README)</small></label><input id="dClient" placeholder="1234-abc.apps.googleusercontent.com" autocomplete="off"></div>
   <p class="cx">Branch Board makes a <b>Branch Board</b> folder in your Drive and can only see the files it creates there. Move that folder into Readables and syncing follows it. Boards are also kept on this device, so it works offline.</p>
   <div class="send"><button class="primary" id="dGo">Connect</button><button class="ghost" id="dOff" hidden>Disconnect</button></div>
+</section>
+
+<!-- Claude connector -->
+<section class="sheet" id="cs" aria-label="Claude connector">
+  <div class="shead"><div class="from"><b>Claude connector</b></div><button class="ghost" data-close>Close</button></div>
+  <p class="cx" id="cStatus"></p>
+  <div class="field"><label for="cUrl">Connector address <small>(your Cloudflare Worker, steps in connector/README.md)</small></label><input id="cUrl" placeholder="https://branch-board-connector.yourname.workers.dev" autocomplete="off" inputmode="url"></div>
+  <div class="field"><label for="cSecret">Secret</label><input id="cSecret" type="password" autocomplete="off"></div>
+  <p class="cx">Off by default. When on, this device collects the chats Claude sends and adds them to your boards, and leaves a plain-text copy of each board (no images or files) so Claude can read it back. You can paste the full connector address from Claude and the secret is picked out for you.</p>
+  <div class="send"><button class="primary" id="cGo">Save and turn on</button><button class="ghost" id="cOff" hidden>Turn off</button></div>
 </section>
 
 <div id="ov" hidden><div class="ovbox"><button class="ghost" id="ovX">Close</button><div id="ovC"></div></div></div>

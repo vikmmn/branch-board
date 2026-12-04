@@ -1,0 +1,7 @@
+{
+  "name": "branch-board-app-tests",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "node e2e.mjs" },
+  "devDependencies": { "fake-indexeddb": "^6.0.0", "jsdom": "^25.0.0", "miniflare": "^4.0.0" }
+}

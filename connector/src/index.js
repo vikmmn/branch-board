@@ -90,9 +90,9 @@ export class Hub extends DurableObject {
   /* ---- app side ---- */
   inbox(limit = 20) {
     limit = Math.min(50, Math.max(1, +limit || 20));
-    const out = this.rows('SELECT seq, body FROM inbox ORDER BY seq LIMIT ?', limit).map(r => {
+    const out = this.rows('SELECT seq, at, body FROM inbox ORDER BY seq LIMIT ?', limit).map(r => {
       const it = JSON.parse(r.body), c = it.kind === 'turns' ? this.chatRow(it.chat) : null;
-      return { seq: r.seq, ...it, chatInfo: c ? { slug: c.slug, board: c.board || '', tail: c.tail || '' } : null };
+      return { seq: r.seq, at: r.at, ...it, chatInfo: c ? { slug: c.slug, board: c.board || '', tail: c.tail || '' } : null };
     });
     return { items: out, remaining: this.rows('SELECT COUNT(*) AS n FROM inbox')[0].n - out.length };
   }

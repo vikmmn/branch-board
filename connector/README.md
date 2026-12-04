@@ -18,3 +18,4 @@ Changing the secret makes the old address stop working; re-add the connector wit
 
 ## Tests
 `npm install` then `npm test` runs the Worker inside Cloudflare's own runtime (Miniflare) with 90 checks.
+`test/app` holds an end-to-end test (the real Worker plus the real app in a simulated browser, two devices): `cd test/app && npm install && npm test`.

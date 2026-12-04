@@ -1017,9 +1017,153 @@ document.addEventListener('keydown', e => { if (e.key !== 'Escape') return; if (
 addEventListener('pagehide', () => { if (saveT) saveNow(); });
 document.addEventListener('visibilitychange', () => { if (document.hidden && saveT) saveNow(); });
 
+/* ---------- Claude connector ---------- */
+/* Off until it is switched on in More. When on, this device (1) collects the chats and passages Claude has sent to the connector and
+   merges them into boards, and (2) leaves a plain-text copy of each board there so Claude can read it back. No images or files go there. */
+const Conn = {
+  conf: Object.assign({ url: '', secret: '', on: false }, LS.get('bb2:conn') || {}),
+  up: LS.get('bb2:connUp') || {}, done: LS.get('bb2:connDone') || [], map: LS.get('bb2:connChats') || {},
+  busy: false, err: '', last: 0, got: 0, waiting: 0,
+  live() { return !!(this.conf.on && /^https:\/\//.test(this.conf.url) && this.conf.secret); },
+  save() { LS.set('bb2:conn', this.conf); },
+  keep() { LS.set('bb2:connUp', this.up); LS.set('bb2:connDone', this.done.slice(-300)); LS.set('bb2:connChats', this.map); },
+  async call(path, method, body, conf) {
+    const c = conf || this.conf, r = await fetch(c.url.replace(/\/+$/, '') + '/api/' + encodeURIComponent(c.secret) + path, { method: method || 'GET', headers: body === undefined ? undefined : { 'content-type': 'application/json' }, body: body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body) });
+    if (!r.ok) throw Object.assign(new Error('connector ' + r.status), { status: r.status });
+    return r.json();
+  }
+};
+const connSlug = n => String(n || '').trim().toLowerCase().replace(/\s+/g, ' ').slice(0, 80);
+const estH = n => !n ? 100 : n.t === 'q' ? Math.min(260, 64 + 19 * Math.ceil(String(n.text || '').length / 30)) : Math.min(420, 70 + 17 * Math.min(18, Math.ceil(String(n.content || n.text || '').length / 34)));
+function connFindBoard(ref) {
+  ref = String(ref || '').trim().toLowerCase(); if (!ref) return null;
+  let m = boards.filter(x => x.id === ref); if (!m.length) m = boards.filter(x => (x.title || '').toLowerCase() === ref);
+  if (!m.length) m = boards.filter(x => (x.title || '').toLowerCase().includes(ref));
+  return m.length === 1 ? m[0] : null;
+}
+/* Add chat turns under `tail` (a card or a question still waiting for its answer). Questions hang from the last card of the reply before them. */
+function connAddTurns(b, it, tail, open) {
+  const h = open ? hh : id => estH(b.nodes[id]);
+  const place = (pid, ids) => { if (open) render(); BB.place(b, pid, ids, h, O); if (open) render(); };
+  const sent = () => ({ app: 'Claude', level: '', model: '', effort: '', chat: String(it.chat || '').slice(0, 80) });
+  let cur = b.nodes[tail] ? tail : null, lastQ = cur && b.nodes[cur].t === 'q' && b.nodes[cur].status === 'waiting' ? cur : null;
+  for (const t of it.turns) {
+    if (t.role === 'user') {
+      const id = BB.rid(), tx = String(t.text);
+      b.nodes[id] = { id, t: 'q', p: cur, x: 0, y: 0, text: tx.length > 4000 ? tx.slice(0, 3999) + '…' : tx, quote: '', status: 'waiting', mode: 'full', sent: sent() };
+      place(cur, [id]); lastQ = cur = id;
+    } else {
+      let qid = lastQ;
+      if (!qid) { qid = BB.rid(); b.nodes[qid] = { id: qid, t: 'q', p: cur, x: 0, y: 0, text: 'Claude (continued)', quote: '', status: 'answered', mode: 'full', sent: sent() }; place(cur, [qid]); }
+      const q = b.nodes[qid]; q.status = 'answered'; if (open) bump(q);
+      let specs = BB.split(t.text, { lexer }); if (!specs.length) specs = [{ kind: 'text', title: BB.titleOf(t.text), content: String(t.text).slice(0, 200000), lang: '', next: [] }];
+      const ids = specs.slice(0, 60).map((s, i) => { const id = BB.rid(); b.nodes[id] = { id, t: 'card', p: qid, x: 0, y: 0, kind: s.kind, title: String(s.title || '').slice(0, 200), content: s.content || '', lang: s.lang || '', next: (s.next || []).slice(0, 4), c: i % 4 }; return id; });
+      place(qid, ids); cur = ids[ids.length - 1]; lastQ = null;
+    }
+  }
+  return cur;
+}
+/* Returns true when the item is on a board (so it can be acknowledged), false to leave it waiting. */
+async function connApply(it) {
+  const old = Date.now() - (it.at || 0) > 15 * 60e3;
+  let ent = null, tail = '', isNew = false;
+  const slug = connSlug(it.chat), info = it.kind === 'turns' ? (Conn.map[slug] || it.chatInfo) : null;
+  if (it.kind === 'turns') {
+    if (info && info.board) { ent = boards.find(x => x.id === info.board) || null; if (ent) tail = info.tail || ''; else if (!Conn.map[slug] && !old) return false; }   // its board may not have reached this device yet
+    if (!ent) { tail = ''; ent = connFindBoard(it.board); }
+  } else {
+    ent = connFindBoard(it.board);
+    if (!ent && it.under) { for (const x of boards) { const r = x.id === board.id ? board : await Store.get(x.id); if (r && r.nodes && r.nodes[it.under]) { ent = x; break; } } }
+    if (!ent) ent = boards.find(x => x.title === 'From Claude') || null;
+  }
+  const open = !!ent && ent.id === board.id;
+  let b = open ? board : ent ? BB.clean(await Store.get(ent.id)) : null;
+  if (!b) { b = BB.newBoard(it.kind === 'turns' ? String(it.chat || 'Claude chat').slice(0, 80) : 'From Claude'); isNew = true; }
+  const before = open ? null : BB.snap(isNew ? null : b);
+  let newTail = tail;
+  if (it.kind === 'turns') {
+    const url = !tail ? BB.cleanUrl(it.link) : '';
+    if (url) {
+      const id = BB.rid(); b.nodes[id] = { id, t: 'card', p: null, x: 0, y: 0, kind: 'link', title: String(it.chat).slice(0, 200), content: url, lang: BB.appFromUrl(url) || 'Claude', next: [], c: 0 };
+      if (open) render(); BB.place(b, null, [id], open ? hh : id2 => estH(b.nodes[id2]), O); if (open) render(); tail = id;
+    }
+    newTail = connAddTurns(b, it, tail, open);
+  } else {
+    const id = BB.rid(), parent = it.under && b.nodes[it.under] ? it.under : null, text = String(it.text);
+    b.nodes[id] = { id, t: 'card', p: parent, x: 0, y: 0, kind: 'text', title: String(it.title || BB.titleOf(text)).slice(0, 200), content: text.slice(0, 200000), lang: 'passage', next: [], c: 1 };
+    if (open) render(); BB.place(b, parent, [id], open ? hh : id2 => estH(b.nodes[id2]), O); if (open) render();
+  }
+  if (open) { saveSoon(); ensureVisible(Object.keys(b.nodes).slice(-3)); }
+  else {
+    const now = Math.max(Date.now(), (b.updated || 0) + 1); if (BB.stamp(b, before, now)) b.updated = now;
+    await Store.put(serial(b));
+    const e = { id: b.id, title: b.title, updated: b.updated }, i = boards.findIndex(x => x.id === b.id); if (i >= 0) boards[i] = e; else boards.unshift(e);
+    boards.sort((a, c) => c.updated - a.updated); renderBoards();
+  }
+  if (it.kind === 'turns') { Conn.map[slug] = { board: b.id, tail: newTail }; Conn.keep(); Conn.call('/chat', 'POST', { name: it.chat, board: b.id, tail: newTail }).catch(() => {}); }
+  return true;
+}
+/* Leave a plain-text copy of each board that changed since the last copy, and remove copies of boards that are gone. */
+const connSlim = b => ({ id: b.id, title: b.title, updated: b.updated, links: b.links, nodes: Object.values(b.nodes).map(n => { const o = { id: n.id, p: n.p, t: n.t, x: n.x, y: n.y }; if (n.t === 'card') { o.kind = n.kind; o.title = n.title; o.content = n.content; o.lang = n.lang; } else { o.text = n.text; if (n.t === 'q') { o.quote = n.quote; o.status = n.status; } } return o; }) });
+async function connUpload() {
+  let n = 0;
+  for (const e of boards.slice()) {
+    if (Conn.up[e.id] === e.updated || n >= 6) continue;
+    const r = e.id === board.id ? board : await Store.get(e.id).then(x => x && BB.clean(x)); if (!r) continue;
+    const body = JSON.stringify(connSlim(r)); n++;
+    if (body.length < 11e6) await Conn.call('/board/' + e.id, 'PUT', body);
+    Conn.up[e.id] = e.updated;
+  }
+  const have = new Set(boards.map(x => x.id));
+  if (boards.length) for (const id of Object.keys(Conn.up)) if (!have.has(id)) { await Conn.call('/board/' + id, 'DELETE').catch(() => {}); delete Conn.up[id]; }
+  Conn.keep();
+}
+async function connTick(force) {
+  if (!Conn.live() || Conn.busy || (!force && (document.hidden || navigator.onLine === false))) return;
+  Conn.busy = true;
+  try {
+    for (let round = 0; round < 5; round++) {
+      const r = await Conn.call('/inbox?limit=20'), blocked = new Set(); let did = 0; Conn.waiting = 0;
+      for (const it of r.items) {
+        const slug = it.kind === 'turns' ? connSlug(it.chat) : '';
+        if (Conn.done.includes(it.seq)) { await Conn.call('/ack', 'POST', { seqs: [it.seq] }); continue; }
+        if (slug && blocked.has(slug)) { Conn.waiting++; continue; }                  // keep each chat's turns in order
+        let ok = false; try { ok = await connApply(it); } catch (e) { console.warn('connector item failed', e); }
+        if (!ok) { if (slug) blocked.add(slug); Conn.waiting++; continue; }
+        Conn.done.push(it.seq); Conn.keep(); await Conn.call('/ack', 'POST', { seqs: [it.seq] }); did++; Conn.got++;
+      }
+      if (!r.remaining || !did) break;
+    }
+    await connUpload(); Conn.err = ''; Conn.last = Date.now();
+  } catch (e) { Conn.err = e && (e.status === 404 || e.status === 503) ? 'The address or secret is not right.' : 'Could not reach the connector.'; }
+  finally { Conn.busy = false; if ($('#cs').classList.contains('open')) connStatus(); }
+}
+function connStatus() {
+  const t = !Conn.conf.on ? 'Off. Nothing is collected or sent while it is off.' : Conn.err ? Conn.err : `On. ${Conn.last ? 'Last checked ' + new Date(Conn.last).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Checking…'}${Conn.got ? ` · ${Conn.got} item${Conn.got > 1 ? 's' : ''} added this session` : ''}${Conn.waiting ? ` · ${Conn.waiting} waiting for a board to sync` : ''}.`;
+  $('#cStatus').textContent = t; $('#cOff').hidden = !Conn.conf.on;
+}
+function openConn() { $('#cUrl').value = Conn.conf.url || ''; $('#cSecret').value = Conn.conf.secret || ''; connStatus(); openSheet('#cs'); }
+$('#connB').addEventListener('click', () => { closePanels(); openConn(); });
+$('#cGo').addEventListener('click', async () => {
+  let url = $('#cUrl').value.trim(), secret = $('#cSecret').value.trim();
+  try { const u = new URL(/^[a-z]+:\/\//i.test(url) ? url : 'https://' + url), m = /^\/(?:mcp|api)\/([^/]+)/.exec(u.pathname); url = u.origin; if (m && !secret) secret = decodeURIComponent(m[1]); } catch (e) { toast('That doesn\'t look like a web address.'); return; }
+  if (!/^https:\/\//.test(url) || secret.length < 16) { toast('Needs the https address and the secret (at least 16 characters).'); return; }
+  $('#cGo').disabled = true;
+  try { await Conn.call('/ping', 'GET', undefined, { url, secret }); }
+  catch (e) { $('#cGo').disabled = false; toast(e && (e.status === 404 || e.status === 503) ? 'The connector said no: check the secret.' : 'Could not reach that address.'); return; }
+  $('#cGo').disabled = false;
+  if (url !== Conn.conf.url || secret !== Conn.conf.secret) Conn.up = {};
+  Conn.conf = { url, secret, on: true }; Conn.save(); Conn.err = ''; $('#cUrl').value = url; $('#cSecret').value = secret; connStatus(); connTick(true); toast('Claude connector is on.');
+});
+$('#cOff').addEventListener('click', () => { Conn.conf.on = false; Conn.save(); connStatus(); toast('Claude connector is off.'); });
+setInterval(() => connTick(), 60000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) connTick(); });
+addEventListener('online', () => connTick());
+setTimeout(() => connTick(), 4000);
+
 /* ---------- updates ---------- */
 /* VERSION goes up with every release, together with the cache name in sw.js (bb-vN). */
-const VERSION = 7;
+const VERSION = 8;
 let updateReady = false;
 $('#hverT').textContent = 'Branch Board version ' + VERSION;
 (function updates() {
