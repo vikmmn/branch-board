@@ -5,7 +5,7 @@ import FDBKeyRange from 'fake-indexeddb/lib/FDBKeyRange';
 import { fileURLToPath } from 'node:url';
 const REPO = fileURLToPath(new URL('../../../', import.meta.url)).replace(/\/$/, '');
 export const sleep = ms => new Promise(r => setTimeout(r, ms));
-export async function boot({ fetchImpl, seed, idb: given }) {
+export async function boot({ fetchImpl, seed, idb: given, pre }) {
   let html = fs.readFileSync(REPO + '/index.html', 'utf8').replace(/<script[^>]*>[\s\S]*?<\/script>/g, '');
   const idb = given || new FDBFactory();
   const dom = new JSDOM(html, { url: 'https://vikmmn.github.io/branch-board/', pretendToBeVisual: true, runScripts: 'outside-only', beforeParse(w) {
@@ -17,6 +17,7 @@ export async function boot({ fetchImpl, seed, idb: given }) {
     w.fetch = fetchImpl; w.scrollTo = () => {};
     w.URL.createObjectURL = () => 'blob:x'; w.URL.revokeObjectURL = () => {};
     w.HTMLCanvasElement.prototype.getContext = () => null;
+    if (pre) pre(w);
   } });
   const w = dom.window;
   w.eval(fs.readFileSync(REPO + '/core.js', 'utf8'));

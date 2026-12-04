@@ -1163,13 +1163,13 @@ setTimeout(() => connTick(), 4000);
 
 /* ---------- updates ---------- */
 /* VERSION goes up with every release, together with the cache name in sw.js (bb-vN). */
-const VERSION = 8;
+const VERSION = 9;
 let updateReady = false;
 $('#hverT').textContent = 'Branch Board version ' + VERSION;
 (function updates() {
   if (!('serviceWorker' in navigator) || location.protocol !== 'https:' || window.self !== window.top) return;
   const hadSW = !!navigator.serviceWorker.controller;
-  $('#updB').hidden = false; $('#verT').textContent = 'Version ' + VERSION; $('#hupd').hidden = false; $('#hupd').addEventListener('click', () => { closeHome(); $('#updB').click(); });
+  $('#updB').hidden = false; $('#verT').textContent = 'Version ' + VERSION; $('#hupd').hidden = false; $('#hupd').addEventListener('click', () => $('#updB').click());   // stays on the boards screen; the message shows over it
   const reloadNow = () => { if (saveT) saveNow(); setTimeout(() => location.reload(), 200); };
   navigator.serviceWorker.addEventListener('controllerchange', () => {     // a newer version has just taken over: the page you see is still the old one
     if (!hadSW || updateReady) return; updateReady = true; $('#updT').textContent = 'Reload to use the new version'; toast('A new version is ready.', 'Reload', reloadNow);
