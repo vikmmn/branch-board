@@ -111,7 +111,7 @@
   <div class="cx" id="psRec"></div>
   <div class="seg" id="psMode"><span>Send</span><button data-v="full">Full prompt</button><button data-v="followup">Follow-up only</button></div>
   <textarea id="psT" readonly></textarea>
-  <div class="send"><button class="primary" id="psCopy">Copy prompt</button><button class="ghost" id="psShare" hidden>Share</button><button class="ghost" id="psAsk">Ask AI here</button><button class="ghost" id="psPaste">Paste reply</button></div>
+  <div class="send"><button class="primary" id="psCopy">Copy prompt</button><button class="ghost" id="psShare" hidden>Share</button><button class="ghost" id="psOpen" hidden>Copy and open the chat</button><button class="ghost" id="psAsk">Ask AI here</button><button class="ghost" id="psPaste">Paste reply</button></div>
   <div id="psAtt"></div>
 </section>
 
@@ -148,8 +148,7 @@
   <p class="cx" id="kHelp"></p>
   <div class="field"><label for="kIn">Key</label><input id="kIn" type="password" autocomplete="off"></div>
   <div class="field"><label for="kModel">Model <small>(leave as it is unless it stops working)</small></label><input id="kModel" autocomplete="off" autocapitalize="off"></div>
-  <label class="cx"><input type="checkbox" id="kAuto"> Answer new questions automatically when I add them</label>
-  <p class="cx">Your question goes straight from this device to that AI and the reply comes back as cards under it. Each key is kept only on this device. Free keys have daily limits, and Google may use free Gemini chats to improve its products, so keep private material out of it.</p>
+    <p class="cx">Your question goes straight from this device to that AI and the reply comes back as cards under it. Each key is kept only on this device. Free keys have daily limits, and Google may use free Gemini chats to improve its products, so keep private material out of it.</p>
   <div class="send"><button class="primary" id="kGo">Save</button><button class="ghost" id="kOff" hidden>Remove key</button></div>
 </section>
 

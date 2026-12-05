@@ -130,7 +130,10 @@ function build(n) {
   if (n.t === 'q') {
     const s = n.sent || {}, lab = BB.sentLabel(s);
     const meta = [lab ? `<span class="tier">${esc(lab)}</span>` : '', s.chat ? `<span class="tier">chat: ${esc(s.chat)}</span>` : '', n.mode === 'followup' ? '<span class="tier">follow-up only</span>' : ''].join('');
-    const wait = n.status === 'waiting' ? `<div class="wait">Waiting for the reply${s.app ? ' from ' + esc(s.app) : ''}</div><div class="qbtns"><button class="primary sm" data-act="copy-prompt">Copy prompt</button><button class="ghost sm" data-act="paste">Paste reply</button><button class="ghost sm" data-act="view-prompt">View</button></div>` : '';
+    const here = s.here && PROV[s.here], busy = Ask.busy.has(n.id), err = Ask.err.get(n.id), hasKey = !!Ask.key();
+    const wait = n.status !== 'waiting' ? '' : busy ? `<div class="wait">${esc((here || PROV[Ask.prov()]).name)} is answering…</div>`
+      : here ? `<div class="wait">${esc(err || `No answer from ${here.name} yet.`)}</div><div class="qbtns"><button class="primary sm" data-act="ask-here">Ask ${esc(here.name)} again</button><button class="ghost sm" data-act="copy-prompt">Copy prompt instead</button></div>`
+      : `<div class="wait">${err ? esc(err) : `Waiting for the reply${s.app ? ' from ' + esc(s.app) : ''}`}</div><div class="qbtns">${hasKey ? `<button class="primary sm" data-act="ask-here">Answer here with ${esc(PROV[Ask.prov()].name)}</button>` : ''}<button class="${hasKey ? 'ghost' : 'primary'} sm" data-act="copy-prompt">Copy prompt</button><button class="ghost sm" data-act="paste">Paste reply</button><button class="ghost sm" data-act="view-prompt">View</button></div>`;
     el.innerHTML = `<div class="qcard"><div class="qtext">${esc(n.text)}</div>${n.quote ? `<blockquote class="quote">${esc(trim(n.quote, 280))}</blockquote>` : ''}${meta ? `<div class="meta">${meta}</div>` : ''}${wait}<div class="acts">${n.status !== 'waiting' ? '<button data-act="paste">Paste more</button><button data-act="view-prompt">Prompt</button>' : ''}<button data-act="link">Link</button><button data-act="edit">Edit</button><button class="rm" data-act="del">Remove</button></div></div>`;
     return el;
   }
@@ -302,6 +305,7 @@ nodesEl.addEventListener('click', async e => {
   else if (a === 'edit') openEdit(id);
   else if (a === 'expand') { if (opened.has(id)) opened.delete(id); else opened.add(id); el.classList.toggle('open', opened.has(id)); checkLong(el); }
   else if (a === 'copy-prompt') copyPrompt(id);
+  else if (a === 'ask-here') askAI(id);
   else if (a === 'view-prompt') openPrompt(id);
   else if (a === 'paste') openPaste(id);
   else if (a === 'copy-code') copyText(n.content, 'Code copied');
@@ -367,11 +371,19 @@ function branchChat(pid) { const p = pid ? BB.pathOf(board, pid) : []; for (let 
 function openComposer(pid, o = {}) {
   if (!comp || comp.parent !== pid || o.quote) {
     comp = { parent: pid, quote: o.quote || '', app: '' }; ta.value = '';
-    const bc = branchChat(pid); $('#chatIn').value = bc ? bc.chat : ''; $('#fu').checked = !!bc; comp.app = bc ? bc.app : '';
+    const bc = branchChat(pid); $('#chatIn').value = bc ? bc.chat : ''; $('#fu').checked = !!bc; comp.app = bc && !bc.here ? bc.app : Ask.key() ? HERE : '';
+    if (!o.preset && !o.quote) ta.value = questionIn(pid && board.nodes[pid]);
   }
   if (o.preset) toggleLine(o.preset);
   sel = pid; openSheet('#comp'); fillComposer(); render();
-  if (!o.preset) setTimeout(() => ta.focus(), 40);
+  if (!o.preset) setTimeout(() => { ta.focus(); if (ta.value) ta.select(); }, 40);
+}
+/* Asking from a thought, or from a card that holds just one question, starts with its words in the box. */
+function questionIn(n) {
+  if (!n) return '';
+  if (n.t === 't') return String(n.text || '').trim().slice(0, 2000);
+  const c = n.t === 'card' && n.kind === 'text' ? String(n.content || '').trim() : '';
+  return c && c.length <= 300 && /\?$/.test(c) && c.split('\n').filter(x => x.trim()).length <= 2 ? c.replace(/\s*\n\s*/g, ' ') : '';
 }
 function fillComposer() {
   if (!comp) return; const p = comp.parent && board.nodes[comp.parent], ls = lines();
@@ -381,18 +393,20 @@ function fillComposer() {
   $('#sugs').innerHTML = sugs.length ? `<span class="lab">${p ? 'Suggested:' : 'Try:'}</span>` + sugs.map((s, i) => `<button class="sug${ls.includes(s) ? ' on' : ''}" data-i="${i}">${esc(s)}</button>`).join('') : '';
   const on = prefs.apps.filter(a => a.on), apps = on.length ? on : prefs.apps;
   const rec = BB.recommend(ls[0] || '', prefs.apps, { hasImages: !!(p && p.t === 'card' && p.asset && p.kind === 'image') });
-  const appName = comp.app && apps.some(a => a.name === comp.app) ? comp.app : '';
-  $('#segApp').innerHTML = '<span>App</span>' + `<button data-v="" class="${appName ? '' : 'on'}">Auto</button>` + apps.map(a => `<button data-v="${esc(a.name)}" class="${appName === a.name ? 'on' : ''}">${esc(a.name)}</button>`).join('');
+  const here = comp.app === HERE, appName = !here && comp.app && apps.some(a => a.name === comp.app) ? comp.app : '', hp = PROV[Ask.prov()];
+  $('#segApp').innerHTML = '<span>App</span>' + `<button data-v="${HERE}" class="here${here ? ' on' : ''}">Here<small>${Ask.key() ? esc(hp.name) : 'set up'}</small></button>` + `<button data-v="" class="${appName || here ? '' : 'on'}">Auto</button>` + apps.map(a => `<button data-v="${esc(a.name)}" class="${appName === a.name ? 'on' : ''}">${esc(a.name)}</button>`).join('');
+  $('#segLevel').hidden = $('#segEffort').hidden = $('#chatIn').closest('.field').hidden = here;
   const app = apps.find(a => a.name === (appName || rec.app)) || apps[0];
   $('#segLevel').innerHTML = '<span>Model</span>' + `<button data-v="auto" class="${prefs.level === 'auto' ? 'on' : ''}">Auto</button>` + BB.LEVELS.map((lv, i) => `<button data-v="${lv}" class="${prefs.level === lv ? 'on' : ''}">${cap(lv)}<small>${esc(app.models[i] || '')}</small></button>`).join('');
   for (const b of $('#segEffort').querySelectorAll('button')) b.classList.toggle('on', b.dataset.v === prefs.effort);
   $('#chats').innerHTML = [...new Set(Object.values(board.nodes).filter(n => n.t === 'q' && n.sent && n.sent.chat).map(n => n.sent.chat))].map(c => `<option value="${esc(c)}">`).join('');
-  $('#fuRow').hidden = !$('#chatIn').value.trim();
+  $('#fuRow').hidden = here || !$('#chatIn').value.trim();
   let cx = 'Starts a new thread with no earlier context.';
   if (p) { const path = BB.pathOf(board, p.id), lk = BB.linkedOf(board, path.map(n => n.id)).length; cx = `The prompt carries ${path.length} card${path.length === 1 ? '' : 's'} from this branch${lk ? ` and ${lk} linked card${lk === 1 ? '' : 's'}` : ''} (outlined on the board).`; }
-  if (ls.length) { const s = sentFor(ls[0]); cx += ` <b>Suggested: ${esc(BB.sentLabel(s))}</b>. ${esc(rec.why)}.`; }
+  if (here) cx = (Ask.key() ? `<b>${esc(hp.name)} answers right here</b>; the reply arrives as cards under the question. ` : '<b>Answer right here</b> needs a free key once; Send opens the setup. ') + cx;
+  else if (ls.length) { const s = sentFor(ls[0]); cx += ` <b>Suggested: ${esc(BB.sentLabel(s))}</b>. ${esc(rec.why)}.`; }
   $('#cx').innerHTML = cx;
-  const n = Math.min(ls.length, MAXQ); $('#send').textContent = n > 1 ? `Add ${n} questions` : 'Add and copy prompt'; $('#send').disabled = !n;
+  const n = Math.min(ls.length, MAXQ); $('#send').textContent = here ? (n > 1 ? `Ask ${n} questions here` : `Ask ${Ask.key() ? hp.name : 'here'}`) : n > 1 ? `Add ${n} questions` : 'Add and copy prompt'; $('#send').disabled = !n;
   $('#hint').textContent = ls.length > MAXQ ? `Only the first ${MAXQ} are added at once.` : 'Each line becomes its own branch.';
 }
 const cap = s => s ? s[0].toUpperCase() + s.slice(1) : '';
@@ -414,11 +428,11 @@ $('#segEffort').addEventListener('click', e => { const b = e.target.closest('but
 $('#cquoteX').addEventListener('click', () => { if (comp) { comp.quote = ''; fillComposer(); } });
 $('#send').addEventListener('click', () => {
   const ls = lines().slice(0, MAXQ); if (!ls.length || !comp) return;
-  const pid = comp.parent && board.nodes[comp.parent] ? comp.parent : null, fu = $('#fu').checked && !!$('#chatIn').value.trim(), quote = comp.quote;
-  const ids = ls.map(text => { const id = BB.rid(); board.nodes[id] = { id, t: 'q', p: pid, x: 0, y: 0, text, quote, status: 'waiting', mode: fu ? 'followup' : 'full', sent: sentFor(text) }; return id; });
+  const here = comp.app === HERE, pid = comp.parent && board.nodes[comp.parent] ? comp.parent : null, fu = !here && $('#fu').checked && !!$('#chatIn').value.trim(), quote = comp.quote;
+  const ids = ls.map(text => { const id = BB.rid(); board.nodes[id] = { id, t: 'q', p: pid, x: 0, y: 0, text, quote, status: 'waiting', mode: fu ? 'followup' : 'full', sent: here ? hereSent() : sentFor(text) }; return id; });
   comp = null; closeSheet(); ta.value = ''; sel = null;
   render(); BB.place(board, pid, ids, hh, O); render(); ensureVisible(pid ? [pid, ...ids] : ids);
-  if (Ask.auto() && Ask.key()) ids.reduce((p, id) => p.then(() => askAI(id)), Promise.resolve());
+  if (here) { if (Ask.key()) askAll(ids); else { Ask.pending = ids; openKey(); } }
   else if (ids.length === 1) copyPrompt(ids[0]); else toast(`Added ${ids.length} questions. Copy each prompt from its card.`);
   saveSoon();
 });
@@ -434,10 +448,13 @@ const Ask = {
   prov: () => LS.get('bb2:aprov') || 'gemini',
   key: p => (LS.get('bb2:akeys') || {})[p || Ask.prov()] || '',
   model: p => (LS.get('bb2:amodels') || {})[p || Ask.prov()] || PROV[p || Ask.prov()].model,
-  auto: () => !!LS.get('bb2:aauto'), busy: new Set(),
+  busy: new Set(), err: new Map(), pending: null,
   setKey(p, k) { const o = LS.get('bb2:akeys') || {}; if (k) o[p] = k; else delete o[p]; LS.set('bb2:akeys', o); },
   setModel(p, m) { const o = LS.get('bb2:amodels') || {}; if (m && m !== PROV[p].model) o[p] = m; else delete o[p]; LS.set('bb2:amodels', o); }
 };
+const HERE = '@here';
+const hereSent = p => { p = p || Ask.prov(); return { app: PROV[p].name + ' (here)', here: p, level: '', model: '', effort: '', chat: '' }; };
+const askAll = ids => ids.reduce((pr, id) => pr.then(() => askAI(id)), Promise.resolve());
 function addReplyCards(qid, text) {
   const specs = BB.split(text, { lexer }); if (!specs.length || !board.nodes[qid]) return 0;
   const q = board.nodes[qid]; q.status = 'answered'; bump(q);
@@ -470,16 +487,17 @@ async function askAI(qid) {
   const q = board.nodes[qid]; if (!q || Ask.busy.has(qid)) return;
   const p = Ask.prov(); if (!Ask.key(p)) { openKey(); return; }
   const mode = q.mode; q.mode = 'full'; const { text, attach } = BB.buildPrompt(board, qid); q.mode = mode;   // no earlier chat exists over the API, so always the full prompt
-  Ask.busy.add(qid); q.status = 'waiting'; render(); toast(`Asking ${PROV[p].name}…` + (attach.length ? ' (attached images and files are not sent this way)' : ''));
+  Ask.busy.add(qid); Ask.err.delete(qid); q.status = 'waiting'; q.sent = hereSent(p); bump(q); render(); saveSoon();
+  if (attach.length) toast('Attached images and files are not sent this way, only the words.');
   const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 170000);
   try {
     const reply = await callAI(p, Ask.key(p), Ask.model(p), text, ctl.signal);
     const n = addReplyCards(qid, reply);
     if (!n) throw new Error(`${PROV[p].name} sent an empty reply.`);
-    const qq = board.nodes[qid]; if (qq) { qq.sent = { app: PROV[p].name + ' (here)', level: '', model: Ask.model(p), effort: '', chat: '' }; bump(qq); render(); saveSoon(); }
-    toast(`${PROV[p].name} answered with ${n} card${n > 1 ? 's' : ''}.`);
-  } catch (e) { toast(e.name === 'AbortError' ? 'The AI took too long. Try again.' : (e.message && !/fetch|network|load failed/i.test(e.message) ? e.message : 'Could not reach the AI. Check the connection.')); }
-  finally { clearTimeout(t); Ask.busy.delete(qid); const n = board.nodes[qid]; if (n && n.status === 'waiting') { n.status = 'waiting'; render(); } }
+  } catch (e) {
+    const m = e.name === 'AbortError' ? `${PROV[p].name} took too long.` : (e.message && !/fetch|network|load failed/i.test(e.message) ? e.message : `Could not reach ${PROV[p].name}. Check the connection.`);
+    Ask.err.set(qid, m); toast(m);
+  } finally { clearTimeout(t); Ask.busy.delete(qid); const n = board.nodes[qid]; if (n) { bump(n); render(); } }
 }
 function keyFill() {
   const p = $('#kProv').value, P = PROV[p];
@@ -488,8 +506,8 @@ function keyFill() {
   $('#kHelp').innerHTML = (P.free ? 'Free, no card. ' : 'Paid per use. ') + `Get a key at <b>${P.url}</b>.`;
 }
 function openKey() {
-  $('#kProv').value = Ask.prov(); $('#kAuto').checked = Ask.auto(); keyFill();
-  $('#kStatus').textContent = Ask.key() ? `On, using ${PROV[Ask.prov()].name}. Use the Ask AI here button in the prompt sheet.` : 'Off. Add a key to turn it on.';
+  $('#kProv').value = Ask.prov(); keyFill();
+  $('#kStatus').textContent = Ask.pending ? 'Add a key once and your question is answered right away.' : Ask.key() ? `On, using ${PROV[Ask.prov()].name}. New questions are answered here unless you pick another app when asking.` : 'Off. Add a key to turn it on.';
   closePanels(); openSheet('#ks');
 }
 $('#keyB').addEventListener('click', openKey);
@@ -499,16 +517,25 @@ $('#kGo').addEventListener('click', () => {
   if (v && v.length < 20) { toast('That key looks too short. Copy the whole key.'); return; }
   if (v) Ask.setKey(p, v);
   if (!Ask.key(p)) { toast('Paste a key first.'); return; }
-  Ask.setModel(p, $('#kModel').value.trim()); LS.set('bb2:aprov', p); LS.set('bb2:aauto', $('#kAuto').checked);
+  Ask.setModel(p, $('#kModel').value.trim()); LS.set('bb2:aprov', p);
   closeSheet(); toast(`Saved. Ask AI here is on, using ${PROV[p].name}.`);
+  const pend = (Ask.pending || []).filter(id => board.nodes[id]); Ask.pending = null; if (pend.length) askAll(pend);
 });
-$('#kOff').addEventListener('click', () => { const p = $('#kProv').value; Ask.setKey(p, ''); if (!Ask.key()) LS.set('bb2:aauto', false); closeSheet(); toast(`${PROV[p].name} key removed from this device.`); });
+$('#kOff').addEventListener('click', () => { const p = $('#kProv').value; Ask.setKey(p, ''); closeSheet(); toast(`${PROV[p].name} key removed from this device.`); });
 $('#psAsk').addEventListener('click', () => { const id = promptId; closeSheet(); askAI(id); });
 
 /* Prompt */
+const APP_HOME = { Claude: 'https://claude.ai/new', ChatGPT: 'https://chatgpt.com/', Gemini: 'https://gemini.google.com/app', DeepSeek: 'https://chat.deepseek.com/', Perplexity: 'https://www.perplexity.ai/' };
+/* Where to paste: the nearest chat link up this branch (or linked to it), so the chat carries on; else a new chat in the suggested app. */
+function chatTarget(id) {
+  const path = BB.pathOf(board, id), isLink = n => n && n.t === 'card' && n.kind === 'link' && BB.cleanUrl(n.content);
+  const c = [...path].reverse().find(isLink) || BB.linkedOf(board, path.map(n => n.id)).find(isLink) || null;
+  if (c) return { url: BB.cleanUrl(c.content), name: c.title || c.lang || 'that chat', chat: true };
+  const app = ((board.nodes[id] || {}).sent || {}).app; return APP_HOME[app] ? { url: APP_HOME[app], name: app, chat: false } : null;
+}
 function copyPrompt(id) {
-  const q = board.nodes[id], { text, attach } = BB.buildPrompt(board, id), lab = BB.sentLabel(q.sent);
-  navigator.clipboard.writeText(text).then(() => toast(`Prompt copied. Paste it into ${lab || 'your AI app'}${attach.length ? `, and add ${attach.length} attachment${attach.length > 1 ? 's' : ''} (tap View)` : ''}.`))
+  const q = board.nodes[id], { text, attach } = BB.buildPrompt(board, id), lab = BB.sentLabel(q.sent), tg = chatTarget(id);
+  navigator.clipboard.writeText(text).then(() => toast(`Prompt copied. Paste it into ${tg && tg.chat ? `your chat “${trim(tg.name, 30)}”` : lab || 'your AI app'}${attach.length ? `, and add ${attach.length} attachment${attach.length > 1 ? 's' : ''} (tap View)` : ''}.`, tg ? (tg.chat ? 'Open chat' : 'Open ' + tg.name) : '', tg && (() => window.open(tg.url, '_blank', 'noopener'))))
     .catch(() => openPrompt(id, true));
 }
 function openPrompt(id, blocked) {
@@ -519,11 +546,14 @@ function openPrompt(id, blocked) {
   for (const b of $('#psMode').querySelectorAll('button')) b.classList.toggle('on', b.dataset.v === q.mode);
   $('#psT').value = text;
   $('#psShare').hidden = !navigator.share;
+  const tg = chatTarget(id); $('#psOpen').hidden = !tg; if (tg) { $('#psOpen').textContent = tg.chat ? 'Copy and open the chat' : `Copy and open ${tg.name}`; $('#psOpen').title = tg.chat ? `Opens “${tg.name}” so the conversation carries on there` : 'Opens a new chat'; }
+  $('#psAsk').textContent = `Ask ${PROV[Ask.prov()].name} here`;
   $('#psAtt').innerHTML = attach.length ? '<p class="cx">Add these to the chat too:</p>' + attach.map(cid => { const c = board.nodes[cid], a = c.asset && board.assets[c.asset]; return `<div class="att" data-id="${cid}"><span>${esc(a ? a.name : (c.title || 'Image'))}</span>${c.kind === 'image' ? '<button class="mini" data-a="copy">Copy image</button>' : ''}${navigator.share ? '<button class="mini" data-a="share">Share</button>' : ''}<button class="mini" data-a="save">Save</button></div>`; }).join('') : '';
   openSheet('#ps');
 }
 $('#psMode').addEventListener('click', e => { const b = e.target.closest('button'), q = board.nodes[promptId]; if (!b || !q) return; q.mode = b.dataset.v; bump(q); render(); saveSoon(); openPrompt(promptId); });
 $('#psCopy').addEventListener('click', () => copyText($('#psT').value, 'Prompt copied'));
+$('#psOpen').addEventListener('click', () => { const tg = chatTarget(promptId); if (!tg) return; navigator.clipboard.writeText($('#psT').value).catch(() => {}); window.open(tg.url, '_blank', 'noopener'); });
 $('#psShare').addEventListener('click', () => { navigator.share({ text: $('#psT').value }).catch(() => {}); });
 $('#psPaste').addEventListener('click', () => openPaste(promptId));
 async function fileFor(cid) {
@@ -1319,7 +1349,7 @@ setTimeout(async () => {
 
 /* ---------- updates ---------- */
 /* VERSION goes up with every release, together with the cache name in sw.js (bb-vN). */
-const VERSION = 15;
+const VERSION = 16;
 let updateReady = false;
 $('#hverT').textContent = 'Branch Board version ' + VERSION;
 (function updates() {
