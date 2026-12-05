@@ -418,6 +418,45 @@ BB.recommend = (text, apps, ctx = {}) => {
     + (r.web ? '; needs current facts, turn web search on' : '') + (ctx.hasImages ? '; has images to read' : '');
   return { app: app.name, level: r.level, model: (app.models || [])[LEVELS.indexOf(r.level)] || '', effort: r.effort, web: r.web, why };
 };
+/* ---- Which in-app AI fits a question: one free pick, one paid pick. Rules of thumb from each service's known strengths, not live benchmarks. ---- */
+BB.PROFILES = {
+  gemini:     { name: 'Gemini',     free: true,  priv: 'shared',  blurb: 'handles very long text and many languages', s: { quick: 2, explain: 3, deep: 2, code: 2, long: 3, creative: 2, multi: 3 } },
+  groq:       { name: 'Groq',       free: true,  priv: 'private', blurb: 'answers fastest and suits short questions and code', s: { quick: 3, explain: 2, deep: 2, code: 2, long: 1, creative: 1, multi: 1 } },
+  mistral:    { name: 'Mistral',    free: true,  priv: 'check',   blurb: 'is good at writing and many languages', s: { quick: 2, explain: 2, deep: 1, code: 2, long: 1, creative: 2, multi: 3 } },
+  openrouter: { name: 'OpenRouter', free: true,  priv: 'shared',  blurb: 'picks a free model for you, so quality varies', s: { quick: 1, explain: 1, deep: 1, code: 1, long: 1, creative: 1, multi: 1 } },
+  claude:     { name: 'Claude',     free: false, priv: 'private', blurb: 'is careful with reasoning, writing and code over long material', s: { quick: 1, explain: 3, deep: 3, code: 3, long: 3, creative: 3, multi: 2 } },
+  grok:       { name: 'Grok',       free: false, priv: 'private', blurb: 'is strong at general reasoning for a modest price', s: { quick: 2, explain: 2, deep: 3, code: 2, long: 2, creative: 2, multi: 2 } }
+};
+BB.TRAIT_LABEL = { quick: 'a short, simple question', explain: 'a question that asks why, how or to compare', deep: 'a request for depth', code: 'it involves code', long: 'a long branch of earlier cards', creative: 'creative writing', multi: 'text that is not in English' };
+BB.traits = (text, ctx = {}) => {
+  text = String(text || ''); const r = BB.route(text), all = text + ' ' + String(ctx.context || '');
+  const t = new Set([r.level === 'fast' ? 'quick' : r.level === 'strong' ? 'explain' : 'deep']);
+  if (/\b(code|function|script|bug|error|regex|python|javascript|typescript|html|css|sql|api|algorithm|debug|refactor|compile|json)\b|```/i.test(text)) t.add('code');
+  if (String(ctx.context || '').length > 6000 || text.length > 1500) t.add('long');
+  if (/\b(draft|story|stories|poem|essay|slogan|tagline|rewrite|narrative|lyrics|speech)\b/i.test(text)) t.add('creative');
+  const letters = text.match(/[\p{L}\p{M}]/gu) || [], nonLatin = letters.filter(c => c.charCodeAt(0) > 0x24F).length;
+  if (letters.length > 8 && nonLatin / letters.length > 0.3) t.add('multi');
+  return { set: t, web: r.web, makeImage: r.makeImage, images: !!ctx.hasImages,
+    sensitive: /\b(password|passcode|otp|ssn|aadhaar|pan card|salary|diagnos(is|ed)|medical|patient|confidential|lawsuit|contract|bank account|credit card)\b|[\w.+-]+@[\w-]+\.[a-z]{2,}|\b\d{10,}\b/i.test(all) };
+};
+BB.recommendAI = (text, ctx = {}) => {
+  const tr = BB.traits(text, ctx), keys = new Set(ctx.keys || []), pick = free => {
+    let best = null;
+    for (const [id, P] of Object.entries(BB.PROFILES)) {
+      if (P.free !== free || (free && tr.sensitive && P.priv === 'shared')) continue;
+      let sc = 0, top = null, topv = -1; for (const k of tr.set) { const v = P.s[k] || 0; sc += v; if (v > topv) { topv = v; top = k; } }
+      if (tr.sensitive && P.priv === 'check') sc -= 0.2;
+      sc += keys.has(id) ? 0.4 : 0;
+      if (!best || sc > best.sc) best = { id, name: P.name, sc, top, hasKey: keys.has(id), why: `${P.name} ${P.blurb}.` };
+    }
+    return best;
+  };
+  const notes = [];
+  if (tr.web) notes.push('This needs current facts. The in-app AIs can be out of date; for fresh facts, copy the prompt to an app with web search turned on (Perplexity has a free tier).');
+  if (tr.images || tr.makeImage) notes.push(tr.makeImage ? 'Images are not made this way. Copy the prompt to an app that draws images.' : 'This branch has images. Answering here sends words only; copy the prompt to an app that reads images.');
+  return { free: pick(true), paid: pick(false), traits: [...tr.set], labels: [...tr.set].map(k => BB.TRAIT_LABEL[k]), web: tr.web, sensitive: tr.sensitive, notes };
+};
+const cap1 = s => s ? s[0].toUpperCase() + s.slice(1) : s;
 BB.sentLabel = s => s ? [s.app, s.model, s.effort ? s.effort + ' effort' : ''].filter(Boolean).join(' · ') : '';
 
 root.BB = BB;

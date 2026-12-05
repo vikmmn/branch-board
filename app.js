@@ -405,7 +405,8 @@ function fillComposer() {
   if (p) { const path = BB.pathOf(board, p.id), lk = BB.linkedOf(board, path.map(n => n.id)).length; cx = `The prompt carries ${path.length} card${path.length === 1 ? '' : 's'} from this branch${lk ? ` and ${lk} linked card${lk === 1 ? '' : 's'}` : ''} (outlined on the board).`; }
   if (here) cx = (Ask.key() ? `<b>${esc(hp.name)} answers right here</b>; the reply arrives as cards under the question. ` : '<b>Answer right here</b> needs a free key once; Send opens the setup. ') + cx;
   else if (ls.length) { const s = sentFor(ls[0]); cx += ` <b>Suggested: ${esc(BB.sentLabel(s))}</b>. ${esc(rec.why)}.`; }
-  $('#cx').innerHTML = cx;
+  if (here && Ask.key()) cx += ` <span class="priv">Privacy: ${esc(PRIV[Ask.prov()][0])}</span>`;
+  $('#cx').innerHTML = cx; $('#recs').innerHTML = recHTML(ls, p);
   const n = Math.min(ls.length, MAXQ); $('#send').textContent = here ? (n > 1 ? `Ask ${n} questions here` : `Ask ${Ask.key() ? hp.name : 'here'}`) : n > 1 ? `Add ${n} questions` : 'Add and copy prompt'; $('#send').disabled = !n;
   $('#hint').textContent = ls.length > MAXQ ? `Only the first ${MAXQ} are added at once.` : 'Each line becomes its own branch.';
 }
@@ -422,6 +423,7 @@ ta.addEventListener('input', fillComposer);
 ta.addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); $('#send').click(); } });
 $('#chatIn').addEventListener('input', () => { const bc = branchChat(comp && comp.parent); $('#fu').checked = !!(bc && bc.chat === $('#chatIn').value.trim()); fillComposer(); });
 $('#sugs').addEventListener('click', e => { const b = e.target.closest('.sug'); if (!b || !comp) return; const p = comp.parent && board.nodes[comp.parent], list = p && p.t === 'card' ? (p.next || []) : EXAMPLES, s = list[+b.dataset.i]; if (s) { toggleLine(s); fillComposer(); } });
+$('#recs').addEventListener('click', e => { const b = e.target.closest('[data-rec]'); if (!b || !comp) return; LS.set('bb2:aprov', b.dataset.rec); comp.app = HERE; fillComposer(); });
 $('#segApp').addEventListener('click', e => { const b = e.target.closest('button'); if (!b || !comp) return; comp.app = b.dataset.v; fillComposer(); });
 $('#segLevel').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; prefs.level = b.dataset.v; savePrefs(); fillComposer(); });
 $('#segEffort').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; prefs.effort = b.dataset.v; savePrefs(); fillComposer(); });
@@ -442,8 +444,19 @@ $('#send').addEventListener('click', () => {
 const PROV = {
   gemini: { name: 'Gemini', model: 'gemini-flash-latest', hint: 'AIza...', url: 'aistudio.google.com/apikey', free: true },
   groq: { name: 'Groq', model: 'openai/gpt-oss-120b', hint: 'gsk_...', url: 'console.groq.com/keys', free: true },
+  mistral: { name: 'Mistral', model: 'mistral-small-latest', hint: '', url: 'console.mistral.ai/api-keys', free: true },
+  openrouter: { name: 'OpenRouter', model: 'openrouter/free', hint: 'sk-or-...', url: 'openrouter.ai/keys', free: true },
   grok: { name: 'Grok', model: 'grok-4.7', hint: 'xai-...', url: 'console.x.ai', free: false },
   claude: { name: 'Claude', model: 'claude-sonnet-5-5', hint: 'sk-ant-...', url: 'console.anthropic.com', free: false }
+};
+/* What each service does with what you send. Short = shown while asking; long = in the key setup. Policies change, so each points to the service's own page. */
+const PRIV = {
+  gemini: ['Free Gemini: Google may use your questions and replies to improve its products, and people may read some of them. Keep private material out.', 'Google treats a free key as an unpaid service: it may use what you send to improve its products, and human reviewers may read it. It asks you not to send sensitive, confidential or personal information. If the key belongs to a Google Cloud project with billing turned on, it counts as paid and is not used this way.'],
+  groq: ['Groq says it does not keep your questions by default and does not train on them.', 'Groq says it does not keep inputs or outputs by default, though it may log them for up to 30 days to check for abuse unless you switch on Zero Data Retention in its Data Controls. It says it does not train on customer data for its own purposes.'],
+  mistral: ['Mistral keeps API calls about 30 days to check for abuse and says API data is not used for training. Check your plan\'s data setting.', 'Mistral keeps API inputs and outputs for 30 rolling days to monitor abuse and says data sent through its API is not used for training. Free plans have asked users to share data in the past, so look at the data setting on your Mistral account.'],
+  openrouter: ['Free models run on other companies\' servers, and some may keep or train on your questions. Keep OpenRouter\'s free-training options switched off.', 'OpenRouter passes your question to whichever company runs the model. Some providers keep prompts, and some free ones may train on them. In your OpenRouter privacy settings, leave the options that allow free (and paid) endpoints that may train on inputs switched off, so it only picks providers that do not.'],
+  grok: ['xAI keeps API requests 30 days to check for abuse, then deletes them, and says it does not train on them without your permission.', 'xAI stores API requests and replies for 30 days for abuse checks, then deletes them automatically, and says it never trains on API inputs or outputs without your explicit permission.'],
+  claude: ['Anthropic says it does not train on API data by default. Check its current terms.', 'Anthropic\'s terms for its API say it does not train on what you send by default. Check Anthropic\'s current terms for how long requests are kept.']
 };
 const Ask = {
   prov: () => LS.get('bb2:aprov') || 'gemini',
@@ -462,6 +475,7 @@ function addReplyCards(qid, text) {
   const ids = specs.slice(0, 60).map((s, i) => { const id = BB.rid(); board.nodes[id] = { id, t: 'card', p: qid, x: 0, y: 0, kind: s.kind, title: String(s.title || '').slice(0, 200), content: s.content || '', lang: s.lang || '', next: (s.next || []).slice(0, 4), c: i % 4 }; return id; });
   render(); BB.place(board, qid, ids, hh, O); render(); ensureVisible([qid, ...ids]); saveSoon(); return ids.length;
 }
+const OPENAI_STYLE = { groq: 'https://api.groq.com/openai/v1/chat/completions', grok: 'https://api.x.ai/v1/chat/completions', mistral: 'https://api.mistral.ai/v1/chat/completions', openrouter: 'https://openrouter.ai/api/v1/chat/completions' };
 /* One request to the chosen provider; returns the reply text. */
 async function callAI(p, key, model, text, signal) {
   let r, j;
@@ -469,8 +483,8 @@ async function callAI(p, key, model, text, signal) {
     r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent', { method: 'POST', signal, headers: { 'content-type': 'application/json', 'x-goog-api-key': key }, body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text }] }] }) });
     j = await r.json().catch(() => ({}));
     if (r.ok) return ((((j.candidates || [])[0] || {}).content || {}).parts || []).map(x => x.text || '').join('\n').trim();
-  } else if (p === 'groq' || p === 'grok') {
-    r = await fetch(p === 'grok' ? 'https://api.x.ai/v1/chat/completions' : 'https://api.groq.com/openai/v1/chat/completions', { method: 'POST', signal, headers: { 'content-type': 'application/json', authorization: 'Bearer ' + key }, body: JSON.stringify({ model, max_tokens: 4096, messages: [{ role: 'user', content: text }] }) });
+  } else if (OPENAI_STYLE[p]) {
+    r = await fetch(OPENAI_STYLE[p], { method: 'POST', signal, headers: { 'content-type': 'application/json', authorization: 'Bearer ' + key }, body: JSON.stringify({ model, max_tokens: 4096, messages: [{ role: 'user', content: text }] }) });
     j = await r.json().catch(() => ({}));
     if (r.ok) return String((((j.choices || [])[0] || {}).message || {}).content || '').trim();
   } else {
@@ -486,7 +500,7 @@ async function callAI(p, key, model, text, signal) {
 }
 async function askAI(qid) {
   const q = board.nodes[qid]; if (!q || Ask.busy.has(qid)) return;
-  const p = Ask.prov(); if (!Ask.key(p)) { openKey(); return; }
+  const p = q.sent && PROV[q.sent.here] ? q.sent.here : Ask.prov(); if (!Ask.key(p)) { LS.set('bb2:aprov', p); openKey(); return; }
   const mode = q.mode; q.mode = 'full'; const { text, attach } = BB.buildPrompt(board, qid); q.mode = mode;   // no earlier chat exists over the API, so always the full prompt
   Ask.busy.add(qid); Ask.err.delete(qid); q.status = 'waiting'; q.sent = hereSent(p); bump(q); render(); saveSoon();
   if (attach.length) toast('Attached images and files are not sent this way, only the words.');
@@ -504,12 +518,24 @@ function keyFill() {
   const p = $('#kProv').value, P = PROV[p];
   $('#kIn').value = ''; $('#kIn').placeholder = Ask.key(p) ? 'A key is saved. Paste a new one to replace it.' : P.hint;
   $('#kModel').value = Ask.model(p); $('#kOff').hidden = !Ask.key(p);
-  $('#kHelp').innerHTML = (P.free ? 'Free, no card. ' : 'Paid per use. ') + `Get a key at <b>${P.url}</b>.`;
+  $('#kHelp').innerHTML = (P.free ? 'Free to start. ' : 'Paid per use. ') + `Get a key at <b>${P.url}</b>.`;
+  $('#kPriv').innerHTML = `<b>What happens to your questions.</b> ${esc(PRIV[p][1])} <i>Policies change, so check the service's own page.</i>`;
 }
 function openKey() {
   $('#kProv').value = Ask.prov(); keyFill();
   $('#kStatus').textContent = Ask.pending ? 'Add a key once and your question is answered right away.' : Ask.key() ? `On, using ${PROV[Ask.prov()].name}. New questions are answered here unless you pick another app when asking.` : 'Off. Add a key to turn it on.';
   closePanels(); openSheet('#ks');
+}
+/* Recommendations in the ask sheet: best free and best paid for this question; a tap picks it. */
+function recHTML(ls, p) {
+  if (!ls.length) return '';
+  const path = p ? BB.pathOf(board, p.id) : [], context = path.map(n => BB.cardText ? BB.cardText(board, n) : String(n.content || n.text || '')).join('\n').slice(0, 30000);
+  const keys = Object.keys(PROV).filter(k => Ask.key(k)), r = BB.recommendAI(ls[0], { context, hasImages: !!(p && p.t === 'card' && p.kind === 'image'), keys });
+  const btn = (kind, x) => x ? `<button class="rec${comp && comp.app === HERE && Ask.prov() === x.id ? ' on' : ''}" data-rec="${x.id}"><small>Best ${kind}</small><b>${esc(x.name)}</b><small>${x.hasKey ? 'key saved' : 'needs a key'}</small></button>` : '';
+  const f = r.free, pd = r.paid;
+  return `<div class="recs">${btn('free', f)}${btn('paid', pd)}</div><div class="cx">Fits: ${esc(r.labels.join(', '))}. ${f ? `<b>Free:</b> ${esc(f.why)}` : ''} ${pd ? `<b>Paid:</b> ${esc(pd.why)}` : ''}</div>`
+    + (r.sensitive ? '<div class="cx warn"><b>This looks private.</b> I left out the free AIs that may train on what you send. Better still, keep it out of cloud AIs, or use a paid one.</div>' : '')
+    + r.notes.map(n => `<div class="cx warn">${esc(n)}</div>`).join('');
 }
 $('#keyB').addEventListener('click', openKey);
 $('#kProv').addEventListener('change', keyFill);
@@ -520,7 +546,8 @@ $('#kGo').addEventListener('click', () => {
   if (!Ask.key(p)) { toast('Paste a key first.'); return; }
   Ask.setModel(p, $('#kModel').value.trim()); LS.set('bb2:aprov', p);
   closeSheet(); toast(`Saved. Ask AI here is on, using ${PROV[p].name}.`);
-  const pend = (Ask.pending || []).filter(id => board.nodes[id]); Ask.pending = null; if (pend.length) askAll(pend);
+  const pend = (Ask.pending || []).filter(id => board.nodes[id]); Ask.pending = null;
+  if (pend.length) { for (const id of pend) board.nodes[id].sent = hereSent(p); askAll(pend); }   // the questions go to the AI whose key was just saved
 });
 $('#kOff').addEventListener('click', () => { const p = $('#kProv').value; Ask.setKey(p, ''); closeSheet(); toast(`${PROV[p].name} key removed from this device.`); });
 $('#psAsk').addEventListener('click', () => { const id = promptId; closeSheet(); askAI(id); });
@@ -1350,7 +1377,7 @@ setTimeout(async () => {
 
 /* ---------- updates ---------- */
 /* VERSION goes up with every release, together with the cache name in sw.js (bb-vN). */
-const VERSION = 17;
+const VERSION = 18;
 let updateReady = false;
 $('#hverT').textContent = 'Branch Board version ' + VERSION;
 (function updates() {

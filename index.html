@@ -72,6 +72,7 @@
   <div class="field"><label for="chatIn">Chat in that app <small>(optional name, so later questions on this branch can continue it)</small></label><input id="chatIn" list="chats" maxlength="80" placeholder="e.g. ikigai thread"><datalist id="chats"></datalist></div>
   <label class="check" id="fuRow" hidden><input type="checkbox" id="fu"> Continue that chat: copy only the new question</label>
   <div class="cx" id="cx"></div>
+  <div id="recs"></div>
   <div class="send"><button class="primary" id="send">Add and copy prompt</button><span class="hint" id="hint"></span></div>
 </section>
 
@@ -144,11 +145,12 @@
 <section class="sheet" id="ks" aria-label="Ask AI here">
   <div class="shead"><div class="from"><b>Ask AI here</b></div><button class="ghost" data-close>Close</button></div>
   <p class="cx" id="kStatus"></p>
-  <div class="field"><label for="kProv">Which AI</label><select id="kProv"><option value="gemini">Gemini (free)</option><option value="groq">Groq (free, fast)</option><option value="grok">Grok (xAI, paid per use)</option><option value="claude">Claude (paid per use)</option></select></div>
+  <div class="field"><label for="kProv">Which AI</label><select id="kProv"><option value="gemini">Gemini (free)</option><option value="groq">Groq (free, fast)</option><option value="mistral">Mistral (free to start)</option><option value="openrouter">OpenRouter (free models, one key)</option><option value="grok">Grok (xAI, paid per use)</option><option value="claude">Claude (paid per use)</option></select></div>
   <p class="cx" id="kHelp"></p>
+  <p class="cx" id="kPriv"></p>
   <div class="field"><label for="kIn">Key</label><input id="kIn" type="password" autocomplete="off"></div>
   <div class="field"><label for="kModel">Model <small>(leave as it is unless it stops working)</small></label><input id="kModel" autocomplete="off" autocapitalize="off"></div>
-    <p class="cx">Your question goes straight from this device to that AI and the reply comes back as cards under it. Each key is kept only on this device. Free keys have daily limits, and Google may use free Gemini chats to improve its products, so keep private material out of it.</p>
+    <p class="cx">Your question goes straight from this device to that AI and the reply comes back as cards under it. Each key is kept only on this device. Free keys have daily limits.</p>
   <div class="send"><button class="primary" id="kGo">Save</button><button class="ghost" id="kOff" hidden>Remove key</button></div>
 </section>
 
