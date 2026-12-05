@@ -26,6 +26,8 @@ const savePrefs = () => LS.set('bb2:prefs', prefs);
 }
 const bump = n => { n._v = (n._v || 0) + 1; };
 const hh = id => H[id] || 140;
+const linEl = $('#lin'), linPath = $('#linPath'), linCols = $('#linCols');
+const Lin = { on: !!LS.get('bb2:lin'), els: new Map(), f: LS.get('bb2:linf') || {} };   // columns view: off unless switched on, kept per device
 const size = b => !b ? '' : b < 1024 ? b + ' B' : b < 1048576 ? (b / 1024).toFixed(0) + ' KB' : (b / 1048576).toFixed(1) + ' MB';
 const typeName = m => !m ? 'File' : m.split('/').pop().replace(/^x-/, '').replace(/[.+-]/g, ' ').toUpperCase().slice(0, 24);
 
@@ -213,6 +215,7 @@ function render0() {
   drawEdges();
   $('#empty').hidden = seen.size > 0;
   document.body.classList.toggle('linking', !!linkFrom);
+  if (Lin.on) renderLin();
 }
 function drawEdges() {
   let d = '', l = '';
@@ -236,6 +239,7 @@ function applyView() { const v = board.view; world.style.transform = `translate(
 function zoomAt(f, cx, cy) { const v = board.view, k = Math.min(2, Math.max(0.2, v.k * f)), wx = (cx - v.x) / v.k, wy = (cy - v.y) / v.k; v.k = k; v.x = cx - wx * k; v.y = cy - wy * k; applyView(); saveSoon(); }
 const bounds = ns => ({ x1: Math.min(...ns.map(n => n.x)), y1: Math.min(...ns.map(n => n.y)), x2: Math.max(...ns.map(n => n.x + W)), y2: Math.max(...ns.map(n => n.y + hh(n.id))) });
 function ensureVisible(ids) {
+  if (Lin.on) { linAfterAdd(ids); return; }
   const ns = ids.map(i => board.nodes[i]).filter(Boolean); if (!ns.length) return;
   const v = board.view, b = bounds(ns), sx1 = b.x1 * v.k + v.x, sy1 = b.y1 * v.k + v.y, sx2 = b.x2 * v.k + v.x;
   if (sx1 >= 10 && sy1 >= 60 && sx2 <= innerWidth - 10 && sy1 <= innerHeight - 200) return;
@@ -293,10 +297,11 @@ function tap(id) {
 }
 
 /* ---------- card actions ---------- */
-nodesEl.addEventListener('click', async e => {
+const cardClick = async e => {
   const th = e.target.closest('.tbl th'); if (th) { sortTable(th); return; }
   const b = e.target.closest('button[data-act]'); if (!b) return;
   const el = b.closest('.node'), id = el.dataset.id, n = board.nodes[id]; if (!n) return; const a = b.dataset.act;
+  if (a === 'open' || a === 'goto') { linGo(a === 'goto' ? b.dataset.to : id); return; }
   if (linkFrom) { if (id !== linkFrom) toggleLink(linkFrom, id); endLink(); return; }
   if (a === 'ask') openComposer(id);
   else if (a === 'chip') openComposer(id, { preset: n.next[+b.dataset.i] });
@@ -313,8 +318,10 @@ nodesEl.addEventListener('click', async e => {
   else if (a === 'copy-link') copyText(BB.cleanUrl(n.content), 'Link copied');
   else if (a === 'preview') overlay(`<iframe sandbox="allow-scripts" title="App preview"></iframe>`, c => { c.querySelector('iframe').srcdoc = n.content; });
   else if (a === 'save') { const r = await getAsset(n.asset); if (r) saveFile(r.name || 'file', r.blob); }
-});
-nodesEl.addEventListener('click', e => { const img = e.target.closest('img.media'); if (img && img.src) overlay('<img alt="">', c => { c.querySelector('img').src = img.src; }); });
+};
+const imgClick = e => { const img = e.target.closest('img.media'); if (img && img.src) overlay('<img alt="">', c => { c.querySelector('img').src = img.src; }); };
+nodesEl.addEventListener('click', cardClick); nodesEl.addEventListener('click', imgClick);
+linEl.addEventListener('click', cardClick); linEl.addEventListener('click', imgClick);
 function sortTable(th) {
   const table = th.closest('table'), i = [...th.parentNode.children].indexOf(th), tb = table.tBodies[0]; if (!tb) return;
   const dir = th.dataset.dir === 'asc' ? -1 : 1; th.dataset.dir = dir > 0 ? 'asc' : 'desc';
@@ -346,11 +353,11 @@ selB.addEventListener('click', () => { const s = getSelection(), q = s ? s.toStr
 
 /* ---------- remove, link, undo ---------- */
 function removeNode(id) {
-  const ids = BB.descendants(board, id), s = new Set(ids);
+  const ids = BB.descendants(board, id), s = new Set(ids), par = (board.nodes[id] || {}).p;
   undo = { nodes: ids.map(i => board.nodes[i]), links: board.links.filter(([a, b]) => s.has(a) || s.has(b)), board: board.id };
   for (const i of ids) delete board.nodes[i];
   board.links = board.links.filter(([a, b]) => !s.has(a) && !s.has(b));
-  if (s.has(sel)) sel = null; if (comp && s.has(comp.parent)) closeSheet();
+  if (s.has(sel)) sel = Lin.on && board.nodes[par] ? par : null; if (comp && s.has(comp.parent)) closeSheet();
   render(); saveSoon();
   toast(`Removed ${ids.length} card${ids.length > 1 ? 's' : ''}`, 'Undo', () => { if (!undo || undo.board !== board.id) return; for (const n of undo.nodes) { bump(n); board.nodes[n.id] = n; } board.links.push(...undo.links); undo = null; render(); saveSoon(); });
 }
@@ -1085,8 +1092,9 @@ $('#dlgX').addEventListener('click', () => hide('#dlg'));
 /* ---------- boards ---------- */
 function show(b) {
   board = b; sigs = BB.snap(b); sel = null; linkFrom = null; comp = null; hide('#banner'); closeSheet(); closeHome();
-  for (const [, el] of els) { ro.unobserve(el); el.remove(); } els.clear(); longs.clear(); opened.clear();
-  $('#title').value = board.title; applyView(); render(); renderBoards();
+  for (const [, el] of els) { ro.unobserve(el); el.remove(); } els.clear(); longs.clear(); opened.clear(); Lin.els.clear(); linCols.replaceChildren();
+  if (Lin.on && Lin.f[b.id] && b.nodes[Lin.f[b.id]]) sel = Lin.f[b.id];
+  $('#title').value = board.title; applyView(); render(); renderBoards(); if (Lin.on) linScroll();
   if (!Object.keys(board.nodes).length) openComposer(null);
 }
 async function openBoard(id) {
@@ -1207,6 +1215,95 @@ document.addEventListener('keydown', e => { if (e.key !== 'Escape') return; if (
 addEventListener('pagehide', () => { if (saveT) saveNow(); });
 document.addEventListener('visibilitychange', () => { if (document.hidden && saveT) saveNow(); });
 
+/* ---------- Columns view (like Lineage in Obsidian) ---------- */
+/* A second way to look at the same board. The first column holds the starting points (cards with nothing above them). Tap one and the
+   next column shows what sits directly under it; tap again to go further. The selected card (sel) is the one you are on, so Ask, Link, Edit
+   and the highlight-to-branch button work as on the canvas. Nothing is stored in the board: the view is only a setting on this device. */
+const linKids = id => id ? BB.children(board, id) : Object.values(board.nodes).filter(n => !n.p || !board.nodes[n.p]).sort((a, b) => a.y - b.y || a.x - b.x);
+const linChain = () => sel && board.nodes[sel] ? BB.pathOf(board, sel).map(n => n.id) : [];
+function linDecor(el, n) {
+  let d = el.querySelector('.lx'); if (!d) { d = document.createElement('div'); d.className = 'lx'; el.appendChild(d); }
+  const nk = BB.children(board, n.id).length;
+  const lk = board.links.filter(([a, b]) => a === n.id || b === n.id).map(([a, b]) => board.nodes[a === n.id ? b : a]).filter(Boolean);
+  const h = (nk ? `<button class="lgo" data-act="open" aria-label="Open the ${nk} below">${nk} ›</button>` : '') + lk.map(m => `<button class="llk" data-act="goto" data-to="${esc(m.id)}" title="Linked card">↔ ${esc(trim(label(m), 26))}</button>`).join('');
+  if (d._h !== h) { d.innerHTML = h; d._h = h; } d.hidden = !h;
+}
+function renderLin() {
+  const chain = linChain(), onPath = new Set(chain), levels = [{ pid: null, items: linKids(null) }], fresh = [];
+  for (const id of chain) { const k = BB.children(board, id); if (k.length) levels.push({ pid: id, items: k }); }
+  while (linCols.children.length > levels.length) linCols.lastElementChild.remove();
+  levels.forEach((lv, i) => {
+    let col = linCols.children[i];
+    if (!col) { col = document.createElement('div'); col.className = 'lincol'; col.innerHTML = '<div class="lcolh"></div>'; linCols.appendChild(col); }
+    const pn = lv.pid && board.nodes[lv.pid], head = col.firstElementChild, keep = col.scrollTop, same = col._pid === lv.pid;
+    head.textContent = (pn ? 'Under: ' + trim(label(pn), 30) : 'Start') + ' · ' + lv.items.length; col._pid = lv.pid;
+    const list = lv.items.map(n => {
+      let el = Lin.els.get(n.id);
+      if (!el || el._v !== n._v) { el = build(n); Lin.els.set(n.id, el); fresh.push([el, n]); }
+      el.className = nodeClass(n) + (onPath.has(n.id) ? ' lpath' : '') + (n.id === sel ? ' lfocus' : '');
+      linDecor(el, n); return el;
+    });
+    col.replaceChildren(head, ...list); col.scrollTop = same ? keep : 0;
+  });
+  for (const id of [...Lin.els.keys()]) if (!board.nodes[id]) Lin.els.delete(id);
+  for (const [el, n] of fresh) hydrate(el, n);
+  const crumbs = [['', 'Start', !chain.length], ...chain.map((id, i) => [id, trim(label(board.nodes[id]), 22), i === chain.length - 1])], out = [];
+  crumbs.forEach(([id, t, cur], i) => {
+    if (i) { const s = document.createElement('span'); s.className = 'sep'; s.textContent = '›'; s.setAttribute('aria-hidden', 'true'); out.push(s); }
+    const b = document.createElement('button'); b.className = 'crumb' + (cur ? ' cur' : ''); b.dataset.id = id; b.textContent = t; out.push(b);
+  });
+  linPath.replaceChildren(...out);
+  $('#linEmpty').hidden = levels[0].items.length > 0;
+}
+/* Bring the card you are on into view in each column, and the column of what lies under it into view sideways (one column at a time on a phone). */
+function linScroll() {
+  requestAnimationFrame(() => {
+    if (!Lin.on) return;
+    const chain = linChain();
+    chain.forEach((id, i) => {
+      const c = linCols.children[i], el = Lin.els.get(id); if (!c || !el) return;
+      const r = el.getBoundingClientRect(), cr = c.getBoundingClientRect();
+      if (r.top < cr.top + 44 || r.bottom > cr.bottom) c.scrollTop += r.top - cr.top - 48;
+    });
+    const t = Math.min(linCols.children.length - 1, chain.length), col = linCols.children[t]; if (!col) return;
+    const l = col.offsetLeft, w = col.offsetWidth, v = linCols.clientWidth;
+    if (innerWidth < 700) linCols.scrollTo({ left: Math.max(0, l - 14), behavior: 'smooth' });
+    else if (l < linCols.scrollLeft) linCols.scrollTo({ left: Math.max(0, l - 14), behavior: 'smooth' });
+    else if (l + w > linCols.scrollLeft + v) linCols.scrollTo({ left: l + w - v + 14, behavior: 'smooth' });
+  });
+}
+function linGo(id) {
+  sel = id && board.nodes[id] ? id : null;
+  if (sel) Lin.f[board.id] = sel; else delete Lin.f[board.id]; LS.set('bb2:linf', Lin.f);
+  render(); linScroll();
+}
+/* After cards are added (ensureVisible is called with the new ones), move to them, unless you have already gone somewhere else. */
+function linAfterAdd(ids) {
+  const first = ids.find(i => board.nodes[i]); if (!first) return;
+  if (!sel || BB.pathOf(board, first).some(n => n.id === sel)) linGo(first);
+}
+function applyLin() {
+  document.body.classList.toggle('lin', Lin.on); linEl.hidden = !Lin.on;
+  const b = $('#viewB'); b.setAttribute('aria-pressed', String(Lin.on)); b.setAttribute('aria-label', Lin.on ? 'Back to the canvas' : 'Columns view'); b.title = Lin.on ? 'Back to the canvas' : 'Columns view';
+  $('#linState').textContent = Lin.on ? 'On' : 'Off';
+}
+function setLin(on) {
+  closePanels(); Lin.on = on; LS.set('bb2:lin', on); applyLin();
+  if (on) { if (!sel && Lin.f[board.id] && board.nodes[Lin.f[board.id]]) sel = Lin.f[board.id]; render(); linScroll(); }
+  else { linCols.replaceChildren(); Lin.els.clear(); if (sel && board.nodes[sel]) ensureVisible([sel]); }
+}
+$('#viewB').addEventListener('click', () => setLin(!Lin.on));
+$('#linRow').addEventListener('click', () => setLin(!Lin.on));
+linPath.addEventListener('click', e => { const b = e.target.closest('.crumb'); if (b) linGo(b.dataset.id || null); });
+/* Tapping a card (not one of its buttons or text you are selecting) moves you to it. While linking, it links instead. */
+linEl.addEventListener('click', e => {
+  if (e.target.closest('button,a,input,textarea,select,summary,audio,video,th,img.media,.tbl')) return;
+  if ((getSelection() || {}).isCollapsed === false) return;
+  const el = e.target.closest('.node'); if (!el) return; const id = el.dataset.id;
+  if (linkFrom) { if (id !== linkFrom) toggleLink(linkFrom, id); endLink(); return; }
+  linGo(id);
+});
+
 /* ---------- Claude connector ---------- */
 /* Off until it is switched on in More. When on, this device (1) collects the chats and passages Claude has sent to the connector and
    merges them into boards, and (2) leaves a plain-text copy of each board there so Claude can read it back. No images or files go there. */
@@ -1283,7 +1380,7 @@ async function connApply(it) {
     b.nodes[id] = { id, t: 'card', p: parent, x: 0, y: 0, kind: 'text', title: String(it.title || BB.titleOf(text)).slice(0, 200), content: text.slice(0, 200000), lang: 'passage', next: [], c: 1 };
     if (open) render(); BB.place(b, parent, [id], open ? hh : id2 => estH(b.nodes[id2]), O); if (open) render();
   }
-  if (open) { saveSoon(); ensureVisible(Object.keys(b.nodes).slice(-3)); }
+  if (open) { saveSoon(); if (!Lin.on) ensureVisible(Object.keys(b.nodes).slice(-3)); }
   else {
     const now = Math.max(Date.now(), (b.updated || 0) + 1); if (BB.stamp(b, before, now)) b.updated = now;
     await Store.put(serial(b));
@@ -1377,7 +1474,7 @@ setTimeout(async () => {
 
 /* ---------- updates ---------- */
 /* VERSION goes up with every release, together with the cache name in sw.js (bb-vN). */
-const VERSION = 18;
+const VERSION = 19;
 let updateReady = false;
 $('#hverT').textContent = 'Branch Board version ' + VERSION;
 (function updates() {
@@ -1455,7 +1552,7 @@ window.BBApp = {
   const last = LS.get('bb2:last'); let b = null;
   for (const id of [last, boards[0] && boards[0].id]) { if (b || !id) continue; const r = await Store.get(id).catch(() => null); if (r) b = BB.clean(r); }
   const sharing = ['title', 'text', 'url'].some(k => new URLSearchParams(location.search).has(k));
-  show(b || BB.newBoard()); handleShare();
+  applyLin(); show(b || BB.newBoard()); handleShare();
   if (boards.length >= 2 && !sharing) openHome();                 // like Keep: with several boards, open on the boards screen
   if (Drive.on()) {
     Drive.checkReady();

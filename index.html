@@ -24,15 +24,22 @@
   <p>Select words in any card to branch from just that part. <b>Link</b> pulls a card from another branch into the context. Everything stays on this device.</p>
 </div></div>
 
+<section id="lin" hidden aria-label="Columns view">
+  <div class="linpath" id="linPath"></div>
+  <div class="lincols" id="linCols"></div>
+  <p class="linempty" id="linEmpty" hidden>Nothing here yet. Tap New question or Add thought to start.</p>
+</section>
+
 <div class="bar">
   <div class="pill"><button id="boardsB" aria-label="All boards"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" style="margin-right:5px;vertical-align:-2px"><rect x="1.5" y="1.5" width="5.5" height="5.5" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.7"/><rect x="9" y="1.5" width="5.5" height="5.5" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.7"/><rect x="1.5" y="9" width="5.5" height="5.5" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.7"/><rect x="9" y="9" width="5.5" height="5.5" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.7"/></svg>Boards</button><input id="title" aria-label="Board title" maxlength="80"></div>
   <div class="grow"></div>
   <span class="saved" id="saved">Saved on this device</span>
-  <div class="pill"><button id="pasteB">Paste</button><button id="tidyB">Tidy</button><button id="fitB">Fit</button><button id="moreB" aria-haspopup="true">More</button></div>
+  <div class="pill"><button id="pasteB">Paste</button><button id="tidyB">Tidy</button><button id="fitB">Fit</button><button id="viewB" aria-label="Columns view" aria-pressed="false" title="Columns view"><svg width="17" height="17" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2" width="3.6" height="12" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.6"/><rect x="6.2" y="2" width="3.6" height="8" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.6"/><rect x="10.9" y="2" width="3.6" height="5" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.6"/></svg></button><button id="moreB" aria-haspopup="true">More</button></div>
 </div>
 
 <div class="panel" id="moreP">
   <div class="phead" id="saved2">Saved on this device</div>
+  <button class="row" id="linRow">Columns view <small id="linState">Off</small></button>
   <button class="row" id="exportB">Export board file (.branchboard)</button>
   <button class="row" id="importB">Import a board file</button>
   <button class="row" id="copyB">Copy board as JSON</button>
