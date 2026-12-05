@@ -255,8 +255,8 @@ vp.addEventListener('pointerdown', e => {
   closePanels();
   ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
   if (ptrs.size === 2) { for (const id of ptrs.keys()) { try { vp.setPointerCapture(id); } catch (_) {} } const [a, b] = [...ptrs.values()]; pinch = { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2, v: { ...board.view } }; drag = null; return; }
-  const el = e.target.closest('.node');
-  drag = { tap: el ? el.dataset.id : null, id: el && !e.target.closest('.cbody') ? el.dataset.id : null, sx: e.clientX, sy: e.clientY, lx: 0, ly: 0, moved: false, pid: e.pointerId };
+  const el = e.target.closest('.node');   // a finger on any part of a card moves that card; only empty space pans the board
+  drag = { tap: el ? el.dataset.id : null, id: el ? el.dataset.id : null, sx: e.clientX, sy: e.clientY, lx: 0, ly: 0, moved: false, pid: e.pointerId };
 });
 vp.addEventListener('pointermove', e => {
   if (!ptrs.has(e.pointerId)) return; ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -442,6 +442,7 @@ $('#send').addEventListener('click', () => {
 const PROV = {
   gemini: { name: 'Gemini', model: 'gemini-flash-latest', hint: 'AIza...', url: 'aistudio.google.com/apikey', free: true },
   groq: { name: 'Groq', model: 'openai/gpt-oss-120b', hint: 'gsk_...', url: 'console.groq.com/keys', free: true },
+  grok: { name: 'Grok', model: 'grok-4.7', hint: 'xai-...', url: 'console.x.ai', free: false },
   claude: { name: 'Claude', model: 'claude-sonnet-5-5', hint: 'sk-ant-...', url: 'console.anthropic.com', free: false }
 };
 const Ask = {
@@ -468,8 +469,8 @@ async function callAI(p, key, model, text, signal) {
     r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent', { method: 'POST', signal, headers: { 'content-type': 'application/json', 'x-goog-api-key': key }, body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text }] }] }) });
     j = await r.json().catch(() => ({}));
     if (r.ok) return ((((j.candidates || [])[0] || {}).content || {}).parts || []).map(x => x.text || '').join('\n').trim();
-  } else if (p === 'groq') {
-    r = await fetch('https://api.groq.com/openai/v1/chat/completions', { method: 'POST', signal, headers: { 'content-type': 'application/json', authorization: 'Bearer ' + key }, body: JSON.stringify({ model, max_tokens: 4096, messages: [{ role: 'user', content: text }] }) });
+  } else if (p === 'groq' || p === 'grok') {
+    r = await fetch(p === 'grok' ? 'https://api.x.ai/v1/chat/completions' : 'https://api.groq.com/openai/v1/chat/completions', { method: 'POST', signal, headers: { 'content-type': 'application/json', authorization: 'Bearer ' + key }, body: JSON.stringify({ model, max_tokens: 4096, messages: [{ role: 'user', content: text }] }) });
     j = await r.json().catch(() => ({}));
     if (r.ok) return String((((j.choices || [])[0] || {}).message || {}).content || '').trim();
   } else {
@@ -525,7 +526,7 @@ $('#kOff').addEventListener('click', () => { const p = $('#kProv').value; Ask.se
 $('#psAsk').addEventListener('click', () => { const id = promptId; closeSheet(); askAI(id); });
 
 /* Prompt */
-const APP_HOME = { Claude: 'https://claude.ai/new', ChatGPT: 'https://chatgpt.com/', Gemini: 'https://gemini.google.com/app', DeepSeek: 'https://chat.deepseek.com/', Perplexity: 'https://www.perplexity.ai/' };
+const APP_HOME = { Claude: 'https://claude.ai/new', ChatGPT: 'https://chatgpt.com/', Gemini: 'https://gemini.google.com/app', DeepSeek: 'https://chat.deepseek.com/', Perplexity: 'https://www.perplexity.ai/', Grok: 'https://grok.com/' };
 /* Where to paste: the nearest chat link up this branch (or linked to it), so the chat carries on; else a new chat in the suggested app. */
 function chatTarget(id) {
   const path = BB.pathOf(board, id), isLink = n => n && n.t === 'card' && n.kind === 'link' && BB.cleanUrl(n.content);
@@ -1349,7 +1350,7 @@ setTimeout(async () => {
 
 /* ---------- updates ---------- */
 /* VERSION goes up with every release, together with the cache name in sw.js (bb-vN). */
-const VERSION = 16;
+const VERSION = 17;
 let updateReady = false;
 $('#hverT').textContent = 'Branch Board version ' + VERSION;
 (function updates() {

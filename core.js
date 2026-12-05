@@ -399,7 +399,8 @@ BB.DEFAULT_APPS = [
   { name: 'ChatGPT', on: true, models: ['Instant', 'Thinking', 'Thinking (longer)'], images: true },
   { name: 'Gemini', on: false, models: ['Flash', 'Pro', 'Deep Think'], images: true },
   { name: 'DeepSeek', on: false, models: ['Default', 'Default', 'DeepThink'], images: false },
-  { name: 'Perplexity', on: false, models: ['Auto', 'Pro search', 'Deep research'], images: false }
+  { name: 'Perplexity', on: false, models: ['Auto', 'Pro search', 'Deep research'], images: false },
+  { name: 'Grok', on: false, models: ['Fast', 'Expert', 'Heavy'], images: true }
 ];
 BB.route = t => {
   t = String(t || ''); const w = t.trim().split(/\s+/).filter(Boolean).length;
